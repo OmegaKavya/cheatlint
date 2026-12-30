@@ -34,6 +34,13 @@ Leave out `options` for typed answers. For a quiz behind a sign-in, pass a Playw
 join a live quiz, fill in the form first: `--type "Your name=Sam" --click Join`. If each question has its own page, give
 all the addresses.
 
+The page is reloaded once at the end, because some quizzes bring back more than they first sent. To reload in the
+middle of a live quiz, put `--reload` among the steps, once per question:
+
+    ... --click Join --reload --click "Rejoin" --reload --click "Rejoin" --reload --click "Rejoin"
+
+If your quiz shows the right answer when time runs out, that is not a leak: stop before it happens.
+
     LEAK: the right answers reached the browser before anything was submitted.
 
       GET /api/quiz-data/os
@@ -60,7 +67,8 @@ You must already have the key to run it, so it is no help to someone trying to c
 On 11 open-source quiz apps that have their own server, each run on my own computer, it found 2 that send the right
 answers to the player. One of the two showed up only after I taught it to read Socket.IO messages. It called the other 9
 clean, though in four of them it saw only some of the questions. One of the 9 was not clean: it sends the current answer
-to a player who reloads the page in the middle of a question, which I found by reading its code.
+to a player who reloads the page in the middle of a question. I found that by reading its code, and then taught cheatlint
+to reload; it now reports it, 5 questions out of 5.
 
 Before that I tried it on made-up apps:
 
@@ -77,7 +85,7 @@ After more fixes it catches 16 of those 18, but it has now seen them, so that is
 ## What it cannot do
 
 - It sees only what arrives before the first answer. A quiz that loads one question at a time is checked on the first.
-- It joins once and plays straight through, so a leak that needs a reload or a second player is missed.
+- A leak that needs a second player, or an unusual order of steps, is missed.
 - A key hidden behind a homemade formula or an unusual hash is missed.
 - "No leak found" means it found none, not that there is none.
 - It cannot stop someone photographing the screen or asking a friend.

@@ -139,3 +139,18 @@ test('live messages are read, one question at a time', () => {
   }
   assert.equal(readText('plain words\n12'), undefined);
 });
+
+test('a key that arrives apart from its question is matched by time', () => {
+  const play = (more) => QUIZ.flatMap((q, i) => [{ where: 'WebSocket /live', value: readText(`42${JSON.stringify(['ask', SAFE[i]])}`) }, ...more(q, i)]);
+  const state = (q, i) => [{ where: 'WebSocket /live', value: readText(`42${JSON.stringify(['joined', { room: 88, index: i, players: [{ name: 'Sam', points: 0 }], c: q.right }])}`) }];
+  const tick = (q, i) => [{ where: 'WebSocket /live', value: readText(`42${JSON.stringify(['tick', { left: 9 - i, room: 88 }])}`) }];
+  assert.equal(detect(play(state), ANSWERS).findings[0]?.level, 'leak');
+  assert.equal(detect(play(tick), ANSWERS).findings.length, 0);
+  assert.notEqual(detect(play(state).slice(0, 2), ANSWERS).findings[0]?.level, 'leak', 'one hit is not proof');
+});
+
+test('one address per question is one source', () => {
+  const documents = QUIZ.map((q, i) => ({ where: `GET /question/${i + 1}?seen=${i * 7}`, value: { ...SAFE[i], z: q.right } }));
+  const [first] = detect(documents, ANSWERS).findings;
+  assert.deepEqual([first?.level, first?.seen], ['leak', QUIZ.length]);
+});

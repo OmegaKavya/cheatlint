@@ -26,6 +26,8 @@ const PAGES = {
   '/built-at-run-time': [`<script>${show}show(${JSON.stringify(SAFE)});window.k=${JSON.stringify(QUIZ.map((q) => q.right + 40))}.map(x=>x-40)</script>`, 1],
   '/storage': [`<script>${show}show(${JSON.stringify(SAFE)});localStorage.k='${JSON.stringify(QUIZ.map((q) => q.right))}'</script>`, 1],
   '/cookie': [list(), 1],
+  '/comes-back-on-reload': [`<script>${show}if(sessionStorage.seen)fetch('/with-key.json');sessionStorage.seen=1;show(${JSON.stringify(SAFE)});onbeforeunload=()=>'stay?'</script>`, 1],
+  '/no-reload': [`<script>${show}if(sessionStorage.seen)fetch('/with-key.json');sessionStorage.seen=1;show(${JSON.stringify(SAFE)})</script>`, 0, ['--no-reload']],
   '/empty': ['<p>Nothing here</p>', 2],
 };
 

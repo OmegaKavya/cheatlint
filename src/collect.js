@@ -56,13 +56,15 @@ function readState() {
 
 const place = (url) => {
   const u = new URL(url);
-  return u.protocol === 'data:' || u.protocol === 'blob:' ? `${u.protocol}...` : u.pathname + u.search;
+  return u.protocol === 'data:' || u.protocol === 'blob:' ? `${u.protocol}...` : u.pathname + (/socket\.?io/.test(u.pathname) ? '' : u.search);
 };
 
 /**
+ * Documents come back in the order they arrived, so that a value can be matched with the question
+ * that was open at the time.
  * @returns {Promise<{documents: {where: string, value: any}[], skipped: string[]}>}
  */
-export async function collect(url, { steps = [], wait = 1000, login, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
+export async function collect(url, { steps = [], wait = 1000, login, reload = true, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
   const browser = await chromium.launch({ channel, headless: !headed });
   try {
     const context = await browser.newContext({ storageState: login });
@@ -70,19 +72,21 @@ export async function collect(url, { steps = [], wait = 1000, login, headed = fa
     const skipped = [];
     const html = [];
     const reading = new Set();
-    const add = (where, value) => {
-      if (value !== undefined && value !== null && typeof value === 'object') documents.push({ where, value });
+    let clock = 0;
+    const add = (where, value, at = clock++) => {
+      if (value !== undefined && value !== null && typeof value === 'object') documents.push({ where, value, at });
     };
     context.on('response', (response) => {
       const type = (response.headers()['content-type'] ?? '').toLowerCase();
       const status = response.status();
       if (SKIP.test(type) || status === 204 || status === 304 || (status >= 300 && status < 400)) return;
       const where = `${response.request().method()} ${place(response.url())}`;
+      const at = clock++;
       const job = response.body().then((bytes) => {
         if (bytes.length > MAX_BYTES) return skipped.push(`${where} (larger than 15 MB)`);
         const text = bytes.toString('utf8');
-        if (type.includes('html')) return html.push([where, text]);
-        return add(where, readText(text, type));
+        if (type.includes('html')) return html.push([where, text, at]);
+        return add(where, readText(text, type), at);
       }, (e) => skipped.push(`${where} (${e.message.split('\n')[0]})`)).finally(() => reading.delete(job));
       reading.add(job);
     });
@@ -91,7 +95,7 @@ export async function collect(url, { steps = [], wait = 1000, login, headed = fa
       if (typeof payload === 'string') add(`WebSocket ${place(ws.url())}`, readText(payload));
       else skipped.push(`WebSocket ${place(ws.url())} (binary message)`);
     }));
-    page.on('dialog', (d) => d.dismiss().catch(() => {}));
+    page.on('dialog', (d) => (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {}));
 
     const settle = async () => {
       // Pages that poll never go quiet, so this wait is allowed to run out.
@@ -111,7 +115,16 @@ export async function collect(url, { steps = [], wait = 1000, login, headed = fa
       return scripts;
     };
     await readPage('');
-    for (const { click: name, type: field, text } of steps) {
+    const again = async () => {
+      await page.reload({ waitUntil: 'load', timeout }).catch((e) => skipped.push(`the page after a reload (${e.message.split('\n')[0]})`));
+      await settle();
+      await readPage(' after a reload');
+    };
+    for (const { click: name, type: field, text, reload: now } of steps) {
+      if (now) {
+        await again();
+        continue;
+      }
       if (field !== undefined) {
         const named = `[name=${JSON.stringify(field)}], [id=${JSON.stringify(field)}]`;
         const target = page.getByLabel(field, { exact: true }).or(page.getByPlaceholder(field, { exact: true })).or(page.locator(named)).first();
@@ -128,14 +141,17 @@ export async function collect(url, { steps = [], wait = 1000, login, headed = fa
       await readPage(` after "${name}"`);
     }
 
+    // A page that is opened again may bring back more than it did the first time.
+    if (reload && !steps.some((s) => s.reload)) await again();
+
     await Promise.allSettled([...reading]);
-    for (const [where, text] of html) {
+    for (const [where, text, at] of html) {
       const { tree, scripts } = await page.evaluate(readHtml, text);
-      add(where, expand(tree));
+      add(where, expand(tree), at);
       for (const s of scripts) {
         if (!s.text.trim()) continue;
         const json = readText(s.text);
-        add(`${where}, inline script${s.id ? ` #${s.id}` : ''}`, json ?? expand(scriptData(s.text) ?? null));
+        add(`${where}, inline script${s.id ? ` #${s.id}` : ''}`, json ?? expand(scriptData(s.text) ?? null), at);
       }
     }
     const state = await page.evaluate(readState);
@@ -144,7 +160,8 @@ export async function collect(url, { steps = [], wait = 1000, login, headed = fa
     }
     const cookies = await context.cookies(page.url());
     if (cookies.length) add('cookies', expand(Object.fromEntries(cookies.map((c) => [c.name, c.value]))));
-    return { documents, skipped };
+    documents.sort((a, b) => a.at - b.at);
+    return { documents: documents.map(({ where, value }) => ({ where, value })), skipped };
   } finally {
     await browser.close();
   }

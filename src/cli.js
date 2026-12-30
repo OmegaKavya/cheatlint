@@ -15,6 +15,9 @@ has its own page.
   --type <field=text>
                      fill in a field first, e.g. "Your name=Sam" (repeatable;
                      clicks and typing happen in the order given)
+  --reload           reload at this point, among the clicks and typing (repeatable);
+                     without it, the page is reloaded once at the end
+  --no-reload        never reload
   --login <file>     Playwright storage state, for a quiz behind a sign-in
   --wait <ms>        extra time for the page to load its data (default 1000)
   --browser <name>   chrome, msedge or chromium (default chrome)
@@ -31,14 +34,16 @@ async function main() {
     allowPositionals: true,
     tokens: true,
     options: {
-      answers: { type: 'string' }, click: { type: 'string', multiple: true }, type: { type: 'string', multiple: true }, login: { type: 'string' }, wait: { type: 'string', default: '1000' },
+      answers: { type: 'string' }, click: { type: 'string', multiple: true }, type: { type: 'string', multiple: true }, reload: { type: 'boolean', multiple: true },
+      'no-reload': { type: 'boolean' }, login: { type: 'string' }, wait: { type: 'string', default: '1000' },
       browser: { type: 'string', default: 'chrome' }, headed: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) return console.log(HELP), 0;
   if (!positionals.length || !values.answers) return console.error(HELP), 2;
   const urls = positionals.map((p) => (/^[a-z]+:\/\//i.test(p) ? p : `http://${p}`));
-  const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type'].includes(t.name)).map(({ name, value }) => {
+  const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload'].includes(t.name)).map(({ name, value }) => {
+    if (name === 'reload') return { reload: true };
     if (name === 'click') return { click: value };
     const cut = value.indexOf('=');
     if (cut < 1) throw new Error(`--type needs field=text, and got "${value}"`);
@@ -52,7 +57,7 @@ async function main() {
   const documents = [];
   const skipped = [];
   for (const url of urls) {
-    const got = await collect(url, { steps, wait, login: values.login, headed: values.headed, browser: values.browser });
+    const got = await collect(url, { steps, wait, reload: !values['no-reload'], login: values.login, headed: values.headed, browser: values.browser });
     documents.push(...got.documents);
     skipped.push(...got.skipped);
   }
@@ -66,7 +71,7 @@ async function main() {
   const list = (items, limit) => {
     // One field can be seen both as a list and as separate parts: print it once.
     const seen = new Set();
-    items = items.filter((f) => { const id = `${f.where} ${f.field.replaceAll('[*]', '')}`; return !seen.has(id) && seen.add(id); });
+    items = items.filter((f) => { const id = `${f.where.replace(/\?.*$/, '')} ${f.field.replaceAll('[*]', '')}`; return !seen.has(id) && seen.add(id); });
     for (const f of items.slice(0, limit)) {
       console.log(`  ${plain(f.where)}\n    ${plain(f.field)}\n    ${plain(f.means)} (${f.hits} of ${f.seen} questions)`);
     }

@@ -21,6 +21,8 @@ const isIndex = (k) => typeof k === 'number';
 const entries = (v) => (Array.isArray(v) ? v.map((x, i) => [i, x]) : Object.entries(v));
 const startsWith = (path, prefix) => prefix.length <= path.length && prefix.every((k, i) => k === path[i]);
 const pattern = (path) => path.map((k) => (isIndex(k) ? '*' : k)).join('\u0000');
+// Addresses that differ only in a number or in what follows the question mark are one source.
+const sameSource = (where) => where.replace(/\?.*$/, '').replace(/\d+/g, '#').replace(/^(GET|POST|WebSocket) (?=.*socket)/, '');
 const at = (root, path) => path.reduce((v, k) => v?.[k], root);
 
 function show(path) {
@@ -313,6 +315,31 @@ function linesUp(docs, group, total) {
   return extra;
 }
 
+/**
+ * Messages that name no question, matched with the question that was open when they arrived:
+ * a key fetched on its own, or a state sent again after a reload.
+ */
+function inTurn(docs, hitsOf) {
+  const groups = new Map();
+  let open;
+  docs.forEach((doc) => {
+    const hits = hitsOf.get(doc);
+    const asked = new Set(hits.map((h) => h.q));
+    if (asked.size) {
+      open = asked.size === 1 ? { hit: hits[0], doc, record: recordOf(doc, hits[0], hits) } : undefined;
+      return;
+    }
+    if (!open) return;
+    // Different kinds of message share one connection: tell them apart by name and fields.
+    const names = doc.scalars.filter((n) => n.path.length <= 2 && n.path.every(isIndex)).map((n) => (typeof n.value === 'string' ? n.value.slice(0, 40) : ''));
+    const id = [sameSource(doc.where), names[0], ...new Set(doc.scalars.map((n) => pattern(n.path)))].join('\u0001');
+    if (!groups.has(id)) groups.set(id, new Map());
+    const group = groups.get(id);
+    if (!group.has(open.hit.q)) group.set(open.hit.q, { q: open.hit.q, doc, record: { path: [], value: doc.value }, shown: open });
+  });
+  return [...groups.values()];
+}
+
 /** Reads every field around one group of questions as a possible pointer to an option. */
 function examine(rows, extra, salts) {
   const fields = new Map();
@@ -340,7 +367,7 @@ function examine(rows, extra, salts) {
     for (const part of parts) {
       const inOptions = (path) => part === holder && path.length > options.base.length && startsWith(path, options.base)
         && options.items.some((x) => x.key === path[options.base.length]);
-      const from = `${part.doc?.where}\u0001${pattern(part.path)}\u0001${part.how}`;
+      const from = `${part.doc && sameSource(part.doc.where)}\u0001${pattern(part.path)}\u0001${part.how}`;
       const values = new Map();
       for (const n of isBranch(part.value) ? scalars(part.value) : [{ path: [], value: part.value }]) {
         if (inOptions(n.path) || (typeof n.value === 'string' && n.value.length >= q.norm.length && norm(n.value).includes(q.norm))) continue;
@@ -375,7 +402,7 @@ function examine(rows, extra, salts) {
         }
         return out;
       });
-      const from = `${holder.doc?.where}\u0001${pattern([...holder.path, ...options.base])}`;
+      const from = `${holder.doc && sameSource(holder.doc.where)}\u0001${pattern([...holder.path, ...options.base])}`;
       for (const p of new Set(own.flatMap((m) => [...m.keys()]))) {
         const values = own.map((m) => m.get(p));
         const ways = new Map();
@@ -436,7 +463,7 @@ function judge(rows, { fields, spots }) {
     else if (all && (told ? sure || !f.flag : seen.length >= 3 && p < 0.5)) level = 'suspect';
     if (!level) continue;
     const means = !f.flag ? way : way === undefined ? 'is missing on the right option only' : `is "${String(way).slice(0, 40)}" on the right option only`;
-    out.push({ level, where: f.part.doc.where, field: show(f.path), means, hits, seen: seen.length, luck: Math.min(1, p) });
+    out.push({ level, where: f.part.doc.where, field: show(f.path), means, hits, seen: seen.length, luck: Math.min(1, p), told });
   }
   // A field with a telling name that always picks an option, but not the one in the answers file:
   // one of the two is wrong, and a pass would hide it.
@@ -487,11 +514,13 @@ export function detect(documents, answers) {
   });
   const groups = new Map();
   const shown = new Set();
+  const hitsOf = new Map();
   for (const doc of docs) {
     const hits = sightings(doc, questions);
+    hitsOf.set(doc, hits);
     for (const hit of hits) {
       shown.add(hit.q);
-      const id = `${doc.where.replace(/\?.*$/, '').replace(/\d+/g, '#')}\u0001${pattern(hit.path)}`;
+      const id = `${sameSource(doc.where)}\u0001${pattern(hit.path)}`;
       if (!groups.has(id)) groups.set(id, new Map());
       if (!groups.get(id).has(hit.q)) groups.get(id).set(hit.q, { q: hit.q, doc, record: recordOf(doc, hit, hits) });
     }
@@ -502,10 +531,17 @@ export function detect(documents, answers) {
   const hashed = docs.some((d) => d.scalars.some((n) => typeof n.value === 'string' && HASHES[n.value.length] && /^[0-9a-f]+$/i.test(n.value)));
   const salts = hashed ? findSalts(docs) : [];
   const best = new Map();
-  for (const group of groups.values()) {
+  const turns = inTurn(docs, hitsOf);
+  for (const group of [...groups.values(), ...turns]) {
     const rows = [...group.values()];
-    for (const f of judge(rows, examine(rows, linesUp(docs, group, questions.length), salts))) {
-      const id = `${f.where}\u0001${f.field}`;
+    const turn = turns.includes(group);
+    const extra = turn ? rows.map((r) => [{ doc: r.shown.doc, path: r.shown.record.path, how: 'the question', value: r.shown.record.value }]) : linesUp(docs, group, questions.length);
+    for (const f of judge(rows, examine(rows, extra, salts))) {
+      // Matched by time alone, one or two hits are not proof.
+      const named = f.told && f.hits === f.seen;
+      delete f.told;
+      if (turn && f.level === 'leak' && (f.seen < 3 || (!named && f.luck * turns.length > LUCK))) f.level = 'suspect';
+      const id = `${sameSource(f.where)}\u0001${f.field}`;
       const old = best.get(id);
       if (!old || RANK[f.level] < RANK[old.level] || (old.level === f.level && f.hits > old.hits)) best.set(id, f);
     }
