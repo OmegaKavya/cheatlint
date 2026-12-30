@@ -28,6 +28,7 @@ const PAGES = {
   '/cookie': [list(), 1],
   '/comes-back-on-reload': [`<script>${show}if(sessionStorage.seen)fetch('/with-key.json');sessionStorage.seen=1;show(${JSON.stringify(SAFE)});onbeforeunload=()=>'stay?'</script>`, 1],
   '/no-reload': [`<script>${show}if(sessionStorage.seen)fetch('/with-key.json');sessionStorage.seen=1;show(${JSON.stringify(SAFE)})</script>`, 0, ['--no-reload']],
+  '/stream': [`<script>${show}new EventSource('/events').addEventListener('quiz',e=>show(JSON.parse(e.data)))</script>`, 1, ['--watch', '0.5', '--reload', '--watch', '0.5']],
   '/empty': ['<p>Nothing here</p>', 2],
 };
 
@@ -40,6 +41,8 @@ before(async () => {
   server = createServer((req, res) => {
     const send = (type, body, headers = {}) => { res.writeHead(200, { 'content-type': type, ...headers }); res.end(body); };
     if (req.url === '/with-key.json') return send('application/json', withKey);
+    // This reply is never finished, as in a live quiz.
+    if (req.url === '/events') return res.writeHead(200, { 'content-type': 'text/event-stream' }).write(`event: quiz\ndata: ${withKey}\n\n`);
     if (req.url === '/safe.json') return send('application/json', JSON.stringify(SAFE));
     if (req.url === '/app.js') return send('text/javascript', `(()=>{${show}const d=${withKey};show(d)})()`);
     if (!PAGES[req.url]) return res.writeHead(404).end();
@@ -68,7 +71,7 @@ test('the command gives the right exit status for real pages', async () => {
 test('mistakes in how it is called end with status 2 and a reason', async () => {
   const ok = join(dir, 'answers.json');
   const cases = [[['--answers', ok], /Usage/], [[`${base}/html-safe`], /NOT CHECKED/], [[`${base}/nowhere`, '--answers', ok], /error status/], [['http://127.0.0.1:9', '--answers', ok], /cheatlint: /],
-    [[`${base}/html-safe`, '--answers', ok, '--click', 'Go'], /could not click "Go"/], [[`${base}/html-safe`, '--answers', ok, '--type', 'Code=1'], /could not type into "Code"/], [[base, '--answers', join(dir, 'none.json')], /no such file/]];
+    [[`${base}/html-safe`, '--answers', ok, '--click', 'Go'], /could not click "Go"/], [[`${base}/html-safe`, '--answers', ok, '--type', 'Code=1'], /could not type into "Code"/], [[`${base}/html-safe`, '--answers', ok, '--watch', '0'], /--watch must be/], [[base, '--answers', join(dir, 'none.json')], /no such file/]];
   await Promise.all(cases.map(async ([args, reason]) => {
     const r = await run(args);
     assert.equal(r.status, 2, r.out);

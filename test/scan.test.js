@@ -36,6 +36,7 @@ test('what only sounds like a key is not reported', () => {
     'empty, for the player to fill in': () => ({ answer: '', correct: null }),
     'points for a right answer': (q) => ({ correctBonus: q.right, correct: 1 }),
     'the player\'s own answer': (q) => ({ yourAnswer: q.answer, answered: 1 }),
+    'the answer to the question before': (q, i) => ({ lastAnswer: i ? QUIZ[i - 1].answer : null, previous_answer: i ? QUIZ[i - 1].right : null }),
     'how many to pick': (q, i) => ({ answersRequired: 1 + (i % 2) }),
     'whether it was answered right': (q, i) => ({ correct: i % 2 === 0 }),
     'numbered entries': (q, i) => ({ key: i % 4 }),

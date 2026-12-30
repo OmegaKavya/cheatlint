@@ -5,7 +5,7 @@ import { isBranch, isScalar, late, openings, pattern, pointer, scalars, show, wa
 import { norm } from './text.js';
 
 const NAMED = /correct|answer|solution|(^|[^a-z])(key|ans|right)([^a-z]|$)|^is_?right|^right_?(option|choice|index)/i;
-const OTHER = /incorrect|wrong|answered|(your|user|my|given|chosen|selected)_?answer|answers?_?(count|time|limit|type|by|at|url|required|needed|allowed)$|(max|min|num)[a-z_]*answer|count$|total|bonus|streak|score|points|marks?$/i;
+const OTHER = /incorrect|wrong|answered|(your|user|my|given|chosen|selected)_?answer|answers?_?(count|time|limit|type|by|at|url|required|needed|allowed)$|(max|min|num)[a-z_]*answer|count$|total|last|prev|bonus|streak|score|points|marks?$/i;
 // Too common elsewhere to trust a bare number: lists and menus number their entries with `key`.
 const VAGUE = /^(key|right)$/i;
 const ASKS = /question|title|text|prompt|stem|body|caption|^q$/i;

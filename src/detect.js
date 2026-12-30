@@ -14,6 +14,8 @@ const NO_OPTIONS = 1 / 20;     // chance that an unrelated value equals a typed 
 const TELLING = /correct|answer|solution|solve|right|truth|valid|(^|[^a-z])(key|ans|sol|expected)([^a-z]|$)/i;
 const HASHES = { 32: 'md5', 40: 'sha1', 64: 'sha256', 96: 'sha384', 128: 'sha512' };
 
+const LOWEST = Symbol('lowest');
+const HIGHEST = Symbol('highest');
 const RANK = { leak: 0, mismatch: 1, later: 2, suspect: 3 };
 
 export const isScalar = (v) => ['string', 'number', 'boolean'].includes(typeof v);
@@ -134,6 +136,18 @@ const decoders = {
 export function pointer(q, options, salts) {
   const items = options?.items ?? (q.options ?? [q.answer]).map((option, i) => ({ option, correct: i === Math.max(0, q.correct) }));
   const byText = new Map(items.map((x, i) => [x.option, i]));
+  const rule = (text) => {
+    // A form can check typed answers with a pattern, which then spells them out.
+    if (q.options || text.length > 300 || !/[\\^$.*+?|[(]/.test(text)) return false;
+    // A repeat inside a repeat can take for ever to try.
+    if (/[+*}][^()]*\)[+*{]/.test(text)) return false;
+    try {
+      const accepts = new RegExp(`^(?:${text})$`, 'iu');
+      return accepts.test(q.rawAnswer.trim()) && !['x', '7', 'some words', '-1.5', ...q.others].some((t) => accepts.test(t));
+    } catch {
+      return false;
+    }
+  };
   const names = new Map();
   if (options) {
     const fields = items.map((x) => new Map(isBranch(x.value) ? scalars(x.value).map((n) => [pattern(n.path), norm(n.value)]) : []));
@@ -194,6 +208,7 @@ export function pointer(q, options, salts) {
     const ways = simple(text);
     if (typeof value !== 'string') return ways;
     const trimmed = value.trim();
+    if (rule(trimmed)) ways.set('a pattern that accepts only the right answer', 0);
     if (trimmed.length <= longest * 4 + 24) {
       for (const [name, decode] of Object.entries(decoders)) {
         const plain = decode(trimmed);
@@ -370,7 +385,7 @@ function splitLate(fields) {
     const late = f.cells.map((_, i) => f.delays[i] > CLOSED);
     if (!late.includes(true)) return [f];
     const keep = (wanted) => f.cells.map((ways, i) => (late[i] === wanted ? ways : undefined));
-    return [{ ...f, cells: keep(false) }, { ...f, cells: keep(true), late: Math.min(...f.delays.filter((_, i) => late[i])) }];
+    return [{ ...f, cells: keep(false), mixed: true }, { ...f, cells: keep(true), late: Math.min(...f.delays.filter((_, i) => late[i])) }];
   });
 }
 
@@ -446,6 +461,12 @@ function examine(rows, extra, salts) {
         const f = field(`${from}\u0001option\u0001${p}`, () => ({ part: holder, path: [...holder.path, ...options.base, '*', ...p.split('\u0000')], flag: true, clear: true }));
         f.cells[i] = ways;
         f.delays[i] = delay(holder.doc, q);
+        // Ids given in the order of writing can put the right option first or last.
+        const numbers = values.map((v) => (/^-?\d+(\.\d+)?$/.test(v) ? Number(v) : NaN));
+        if (!numbers.some(Number.isNaN) && new Set(numbers).size === numbers.length) {
+          ways.set(LOWEST, numbers.indexOf(Math.min(...numbers)));
+          ways.set(HIGHEST, numbers.indexOf(Math.max(...numbers)));
+        }
         // Clear means a yes or no: every wrong option has the same value.
         const wrong = new Set(values.filter((_, k) => k !== row.right));
         f.clear &&= wrong.size === 1 && (values.length > 2 || values.includes(undefined) || /^(true|1|yes|y|correct|right)$/i.test(values[row.right]));
@@ -496,18 +517,19 @@ function judge(rows, { fields, spots }) {
     const sure = f.flag ? f.clear : !/^the (position|letter)[^(]*$/.test(way);
     let level;
     if (seen.length >= 2 && p < LUCK) level = 'leak';
-    else if (told && all && (seen.length >= 3 || sure)) level = 'leak';
+    // Where most of it came late, one early hit may be a reload just after a question closed.
+    else if (told && all && (seen.length >= 3 || (sure && !f.mixed))) level = 'leak';
     else if (all && (told ? sure || !f.flag : seen.length >= 3 && p < 0.5)) level = 'suspect';
     if (!level || (f.late && level !== 'leak')) continue;
     if (f.late) level = 'later';
-    const means = !f.flag ? way : way === undefined ? 'is missing on the right option only' : `is "${String(way).slice(0, 40)}" on the right option only`;
+    const means = !f.flag ? way : typeof way === 'symbol' ? `is the ${way.description} on the right option` : way === undefined ? 'is missing on the right option only' : `is "${String(way).slice(0, 40)}" on the right option only`;
     out.push({ level, where: f.part.doc.where, field: show(f.path), means, hits, seen: seen.length, luck: Math.min(1, p), told, ...(f.late && { after: Math.floor(f.late / 1000) }) });
   }
   // A field with a telling name that always picks an option, but not the one in the answers file:
   // one of the two is wrong, and a pass would hide it.
   for (const { f, way, seen, same, hits } of readings) {
     const told = TELLING.test(String(f.path.filter((k) => k !== '*' && !isIndex(k)).at(-1) ?? ''));
-    const picks = f.flag ? /^(true|1|yes)$/i.test(way) : way === 'the right answer';
+    const picks = f.flag ? typeof way !== 'symbol' && /^(true|1|yes)$/i.test(way) : way === 'the right answer';
     if (same || f.late || !told || !picks || !f.part.doc || seen.length < 3 || hits / seen.length >= 0.8 || !seen.every((i) => rows[i].size && f.cells[i].has(way))) continue;
     out.push({ level: 'mismatch', where: f.part.doc.where, field: show(f.path), means: 'always picks one option, and agrees with your answers file', hits, seen: seen.length, luck: 1 });
   }
@@ -548,6 +570,7 @@ export function readAnswers(list) {
  */
 export function detect(documents, answers) {
   const questions = readAnswers(answers);
+  for (const q of questions) q.others = questions.filter((o) => o.answer !== q.answer).map((o) => o.rawAnswer.trim());
   const docs = documents.map((d) => {
     const nodes = [...walk(d.value)];
     return { ...d, scalars: nodes.filter((n) => isScalar(n.value)), branches: nodes.filter((n) => isBranch(n.value) && Object.keys(n.value).length) };
@@ -562,10 +585,11 @@ export function detect(documents, answers) {
     for (const hit of hits) {
       shown.add(hit.q);
       seen.push({ key: hit.q, time: doc.time, alone: hits.every((h) => h.q === hit.q) });
-      const id = `${sameSource(doc.where)}\u0001${pattern(hit.path)}`;
+      const row = { q: hit.q, doc, record: recordOf(doc, hit, hits) };
+      // Repeated updates are told apart by their fields, so that a key is timed from the first one to hold it.
+      const id = [sameSource(doc.where), pattern(hit.path), ...(doc.live ? new Set(scalars(row.record.value).filter((n) => n.value !== '').map((n) => pattern(n.path))) : [])].join('\u0001');
       if (!groups.has(id)) groups.set(id, new Map());
       const first = groups.get(id).get(hit.q);
-      const row = { q: hit.q, doc, record: recordOf(doc, hit, hits) };
       if (!first) groups.get(id).set(hit.q, row);
       else if (first.doc !== doc && JSON.stringify(first.record.value) !== JSON.stringify(row.record.value)) {
         // The same source may say more the next time, such as after a reload: keep its last word too.

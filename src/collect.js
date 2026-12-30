@@ -58,7 +58,7 @@ const place = (url) => {
  * that was open at the time.
  * @returns {Promise<{documents: {where: string, value: any, live: boolean, time: number, acted: number}[], skipped: string[]}>}
  */
-export async function collect(url, { steps = [], wait = 1000, watch = 0, login, reload = true, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
+export async function collect(url, { steps = [], wait = 1000, login, reload = true, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
   const browser = await chromium.launch({ channel, headless: !headed }).catch((e) => {
     if (!/is not found at|Executable doesn't exist/.test(e.message)) throw e;
     throw new Error(`could not find the browser "${channel}". Install Google Chrome, or choose another with --browser (chrome, msedge or chromium; chromium needs: npx playwright install chromium)`);
@@ -81,7 +81,10 @@ export async function collect(url, { steps = [], wait = 1000, watch = 0, login, 
       const status = response.status();
       if (SKIP.test(type) || status === 204 || status === 304 || (status >= 300 && status < 400)) return;
       const where = `${response.request().method()} ${place(response.url())}`;
-      const when = now(type.includes('event-stream'));
+      // The messages of a stream are read one by one below; its body never ends.
+      if (type.includes('event-stream') && response.request().resourceType() === 'eventsource') return;
+      // A live quiz may ask for its state again and again, without anyone doing anything.
+      const when = now(steps.some((s) => s.watch !== undefined));
       const job = response.body().then((bytes) => {
         if (bytes.length > MAX_BYTES) return skipped.push(`${where} (larger than 15 MB)`);
         const text = bytes.toString('utf8');
@@ -95,6 +98,14 @@ export async function collect(url, { steps = [], wait = 1000, watch = 0, login, 
       if (typeof payload === 'string') add(`WebSocket ${place(ws.url())}`, readText(payload), now(true));
       else skipped.push(`WebSocket ${place(ws.url())} (binary message)`);
     }));
+    const network = await context.newCDPSession(page);
+    const streams = new Map();
+    network.on('Network.requestWillBeSent', ({ requestId, type, request }) => { if (type === 'EventSource') streams.set(requestId, `${request.method} ${place(request.url)}`); });
+    network.on('Network.eventSourceMessageReceived', ({ requestId, eventName, data }) => {
+      const value = readText(data);
+      if (value !== null && typeof value === 'object') add(streams.get(requestId) ?? 'event stream', { [eventName || 'message']: value }, now(true));
+    });
+    await network.send('Network.enable');
     const troubles = [];
     page.on('pageerror', (e) => troubles.push(e.message.split('\n')[0]));
     page.on('response', (r) => { if (r.status() >= 400) troubles.push(`${place(r.url())} answered with status ${r.status()}`); });
@@ -125,12 +136,29 @@ export async function collect(url, { steps = [], wait = 1000, watch = 0, login, 
       await settle();
       await readPage(' after a reload');
     };
-    for (const { click: name, type: field, text, reload: reloads } of steps) {
+    const readStores = async () => {
+      for (const [name, value] of Object.entries(await page.evaluate(readState))) {
+        if (Object.keys(value).length) add(name === 'globals' ? 'global variables' : name, expand(value));
+      }
+      const cookies = await context.cookies(page.url());
+      if (cookies.length) add('cookies', expand(Object.fromEntries(cookies.map((c) => [c.name, c.value]))));
+    };
+    for (const { click: name, type: field, text, reload: reloads, watch } of steps) {
+      if (watch !== undefined) {
+        // Read now, or a key that was there from the start would seem to have come at the end.
+        await readStores();
+        // A live quiz sends its questions one by one, when its host does.
+        watching = true;
+        await page.waitForTimeout(watch);
+        await readPage(' after watching');
+        continue;
+      }
       if (reloads) {
         await again();
         continue;
       }
       acted = Date.now();
+      watching = false;
       if (field !== undefined) {
         const named = `[name=${JSON.stringify(field)}], [id=${JSON.stringify(field)}]`;
         const target = page.getByLabel(field, { exact: true }).or(page.getByPlaceholder(field, { exact: true })).or(page.locator(named)).first();
@@ -150,25 +178,9 @@ export async function collect(url, { steps = [], wait = 1000, watch = 0, login, 
       await readPage(` after "${name}"`);
     }
 
-    const readStores = async () => {
-      for (const [name, value] of Object.entries(await page.evaluate(readState))) {
-        if (Object.keys(value).length) add(name === 'globals' ? 'global variables' : name, expand(value));
-      }
-      const cookies = await context.cookies(page.url());
-      if (cookies.length) add('cookies', expand(Object.fromEntries(cookies.map((c) => [c.name, c.value]))));
-    };
-    if (watch) {
-      // Read now, or a key that was there from the start would seem to have come at the end.
-      await readStores();
-      // A live quiz sends its questions one by one, when its host does.
-      watching = true;
-      await page.waitForTimeout(watch);
-      await readPage(' at the end');
-    }
-
     // A page that is opened again may bring back more than it did the first time. After watching,
     // the quiz may be over, and showing the answers then is fair.
-    if (reload && !watch && !steps.some((s) => s.reload)) await again();
+    if (reload && !steps.some((s) => s.reload || s.watch !== undefined)) await again();
 
     await Promise.allSettled([...reading]);
     await readStores();

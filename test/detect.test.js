@@ -22,6 +22,7 @@ const LEAKS = {
   'flag only on the right option': [each((q) => ({ options: q.options.map((text, i) => (i === q.right ? { text, k: 1 } : { text })) }))],
   'marks per option': [each((q) => ({ options: q.options.map((text, i) => ({ text, w: i === q.right ? 4 : -1 })) }))],
   'id of the right option': [each((q, n) => ({ options: q.options.map((text, i) => ({ text, oid: `o${n * 7 + i * 3}` })), r: `o${n * 7 + q.right * 3}` }))],
+  'right option has the lowest id': [each((q, n) => ({ options: q.options.map((text, i) => ({ text, oid: n * 10 + ((i - q.right + 4) % 4) })) }))],
   'options by name': [each((q) => ({ options: Object.fromEntries(q.options.map((o, i) => ['pqrs'[i], o])), v: 'pqrs'[q.right] }))],
   'base64 position': [each((q) => ({ t: b64(q.right) }))],
   'base64 text': [each((q) => ({ t: b64(q.answer) }))],
@@ -163,6 +164,25 @@ test('a live quiz may show the right answer once a question has closed', () => {
   // A field that is sent with every question stays a leak when it is repeated at the end.
   const both = play(6000).map((d, i) => (i % 2 ? d : { ...d, value: [['ask', { ...d.value[0][1], correctIndex: QUIZ[i / 2].right }]] }));
   assert.equal(detect(both, ANSWERS).findings[0].level, 'leak');
+});
+
+test('a state asked for again and again is timed from the first reply that holds the key', () => {
+  const play = (gap, reload = -1) => QUIZ.flatMap((q, i) => [0, gap, 8000].map((after) => {
+    const time = 1e6 + i * 10_000 + after;
+    return { where: 'GET /state', value: { ...SAFE[i], solution: after ? q.right : null }, live: true, acted: i === reload ? time - 500 : 0, time };
+  }));
+  const levels = (docs) => detect(docs, ANSWERS).findings.map((f) => f.level);
+  assert.equal(levels(play(1000))[0], 'leak', 'one second after the question opened');
+  assert.deepEqual(levels(play(6000)), ['later'], 'after the question closed');
+  assert.ok(!levels(play(6000, 2)).includes('leak'), 'one reload just after a question closed');
+});
+
+test('a pattern that spells out a typed answer is a leak', () => {
+  const typed = [['Capital of France?', 'Paris', '[Pp]aris'], ['Capital of Italy?', 'Rome', '(Rome|Roma)'], ['Capital of Spain?', 'Madrid', '\\s*madrid\\s*'], ['Capital of Japan?', 'Tokyo', 'T[o0]kyo']];
+  const answers = typed.map(([question, answer]) => ({ question, answer }));
+  const found = (rule) => detect([{ where: 'GET /form', value: typed.map(([question, , p]) => ({ question, pattern: rule(p) })) }], answers).findings;
+  assert.equal(found((p) => p)[0]?.level, 'leak');
+  for (const rule of ['.+', '[A-Za-z ]+', '\\w{4,6}', '([a-z]+)+$', '(']) assert.deepEqual(found(() => rule), [], rule);
 });
 
 test('the time of a question counts from when it was sent alone', () => {

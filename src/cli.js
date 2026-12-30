@@ -26,10 +26,11 @@ without answering anything.
   --reload           reload at this point, among the clicks and typing (repeatable);
                      without it, the page is reloaded once at the end,
                      unless --watch is used
+  --watch <seconds>  keep watching at this point, for a live quiz whose host moves
+                     it on (repeatable)
   --no-reload        never reload
   --login <file>     Playwright storage state, for a quiz behind a sign-in
   --wait <ms>        extra time for the page to load its data (default 1000)
-  --watch <seconds>  then keep watching, for a live quiz whose host moves it on
   --browser <name>   chrome, msedge or chromium (default chrome)
   --headed           show the browser window
   --json             print the result as JSON
@@ -62,23 +63,25 @@ async function main() {
     tokens: true,
     options: {
       answers: { type: 'string' }, click: { type: 'string', multiple: true }, type: { type: 'string', multiple: true }, reload: { type: 'boolean', multiple: true },
-      'no-reload': { type: 'boolean' }, login: { type: 'string' }, wait: { type: 'string', default: '1000' }, watch: { type: 'string', default: '0' },
+      'no-reload': { type: 'boolean' }, login: { type: 'string' }, wait: { type: 'string', default: '1000' }, watch: { type: 'string', multiple: true },
       browser: { type: 'string', default: 'chrome' }, headed: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) return console.log(HELP), 0;
   if (!positionals.length) return console.error(HELP), 2;
-  const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload'].includes(t.name)).map(({ name, value }) => {
+  const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload', 'watch'].includes(t.name)).map(({ name, value }) => {
     if (name === 'reload') return { reload: true };
     if (name === 'click') return { click: value };
+    if (name === 'watch') {
+      if (!(Number(value) > 0 && Number(value) <= 3600)) throw new Error('--watch must be a number of seconds, up to 3600');
+      return { watch: Number(value) * 1000 };
+    }
     const cut = value.indexOf('=');
     if (cut < 1) throw new Error(`--type needs field=text, and got "${value}"`);
     return { type: value.slice(0, cut), text: value.slice(cut + 1) };
   });
   const wait = Number(values.wait);
   if (!Number.isInteger(wait) || wait < 0) throw new Error('--wait must be a number of milliseconds');
-  const watch = Number(values.watch) * 1000;
-  if (!(watch >= 0 && watch <= 3_600_000)) throw new Error('--watch must be a number of seconds, up to 3600');
   const answers = values.answers && JSON.parse(readFileSync(values.answers, 'utf8'));
   if (values.answers) readAnswers(answers);
 
@@ -94,7 +97,7 @@ async function main() {
     // Loaded only when needed, so that files can be checked where no browser is installed.
     const { collect } = await import('./collect.js');
     const url = /^[a-z]+:\/\//i.test(from) ? from : `http://${from}`;
-    const got = await collect(url, { steps, wait, watch, reload: !values['no-reload'], login: values.login, headed: values.headed, browser: values.browser });
+    const got = await collect(url, { steps, wait, reload: !values['no-reload'], login: values.login, headed: values.headed, browser: values.browser });
     documents.push(...got.documents);
     skipped.push(...got.skipped);
   }
