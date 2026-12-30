@@ -3,9 +3,10 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { detect, readAnswers } from './detect.js';
 import { readSaved } from './received.js';
+import { scan } from './scan.js';
 
-const HELP = `Usage: cheatlint <address of your quiz>... --answers <file>
-       cheatlint <saved file>... --answers <file>
+const HELP = `Usage: cheatlint <address of your quiz>... [--answers <file>]
+       cheatlint <saved file>... [--answers <file>]
        curl ... | cheatlint - --answers <file>
 
 Opens your quiz in Chrome, answers nothing, and checks whether what the page
@@ -16,7 +17,8 @@ Without a browser, it checks a saved reply (JSON, HTML or JavaScript), or a HAR
 recording from the network tab of a browser or from a phone's proxy. Record it
 without answering anything.
 
-  --answers <file>   JSON list of { "question", "options", "answer" } (required)
+  --answers <file>   JSON list of { "question", "options", "answer" };
+                     without it, only a quick look for fields named like a key
   --click <text>     press this button or text first, e.g. "Start quiz" (repeatable)
   --type <field=text>
                      fill in a field first, e.g. "Your name=Sam" (repeatable;
@@ -36,6 +38,23 @@ Exit status: 0 nothing found, 1 the answers leak, 2 could not check.`;
 // Text from the page is printed, so control characters are spelled out.
 const plain = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
+/** Without the answers: says what looks like a key, and never that a quiz is safe. */
+function quickLook(documents, skipped, json) {
+  const { findings, questions } = scan(documents);
+  const status = findings.length ? 1 : 2;
+  if (json) return console.log(JSON.stringify({ status, findings, questions, skipped }, null, 2)), status;
+  if (findings.length) {
+    console.log('LOOKS LIKE A LEAK: this is named like an answer key and points at the options.\n');
+    for (const f of findings.slice(0, 6)) console.log(`  ${plain(f.where)}\n    ${plain(f.field)}\n    ${f.means} (${f.hits} question${f.hits > 1 ? 's' : ''})`);
+    console.log('\nTo be sure, run it again with your key: --answers <file>');
+  } else {
+    console.log(questions ? 'NOT CHECKED: nothing is named like an answer key, but a key can have any name.' : 'NOT CHECKED: no questions with options were found. Does the quiz need --click, --type or --login?');
+    console.log('For a real check, give your key: --answers <file>');
+  }
+  if (skipped.length) console.log(`\nCould not read: ${skipped.map(plain).join('; ')}`);
+  return status;
+}
+
 async function main() {
   const { values, positionals, tokens } = parseArgs({
     allowPositionals: true,
@@ -47,7 +66,7 @@ async function main() {
     },
   });
   if (values.help) return console.log(HELP), 0;
-  if (!positionals.length || !values.answers) return console.error(HELP), 2;
+  if (!positionals.length) return console.error(HELP), 2;
   const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload'].includes(t.name)).map(({ name, value }) => {
     if (name === 'reload') return { reload: true };
     if (name === 'click') return { click: value };
@@ -59,8 +78,8 @@ async function main() {
   if (!Number.isInteger(wait) || wait < 0) throw new Error('--wait must be a number of milliseconds');
   const watch = Number(values.watch) * 1000;
   if (!(watch >= 0 && watch <= 3_600_000)) throw new Error('--watch must be a number of seconds, up to 3600');
-  const answers = JSON.parse(readFileSync(values.answers, 'utf8'));
-  readAnswers(answers);
+  const answers = values.answers && JSON.parse(readFileSync(values.answers, 'utf8'));
+  if (values.answers) readAnswers(answers);
 
   const documents = [];
   const skipped = [];
@@ -78,6 +97,7 @@ async function main() {
     documents.push(...got.documents);
     skipped.push(...got.skipped);
   }
+  if (!values.answers) return quickLook(documents, skipped, values.json);
   const result = { ...detect(documents, answers), skipped };
   const leaks = result.findings.filter((f) => f.level === 'leak');
   const suspects = result.findings.filter((f) => f.level === 'suspect');

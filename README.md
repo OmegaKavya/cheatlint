@@ -20,11 +20,18 @@ shuffling the options had been changing the stored answers, so some right answer
 
 ## Use
 
-You need Node 20 or later and Google Chrome.
+You need Node 20 or later and Google Chrome. In this folder, run `npm install` and `npm link` once.
 
-    node src/cli.js http://localhost:3000/quiz --answers answers.json --click "Start quiz"
+Start with a quick look, which needs only the address:
 
-`answers.json` is your own key:
+    cheatlint http://localhost:3000/quiz --click "Start quiz"
+
+It reports fields that are named like an answer key and point at one of the options. It never says that a quiz is safe,
+because a key can have any name. For the real check, give it your own key:
+
+    cheatlint http://localhost:3000/quiz --click "Start quiz" --answers answers.json
+
+`answers.json` looks like this:
 
     [
       { "question": "What is 7 x 8?", "options": ["54", "56", "63", "64"], "answer": "56" }
@@ -52,7 +59,8 @@ question is listed as "sent later" and does not count as a leak. Check that the 
         session.(decoded).current_quiz.questions.answer
         the right answer (8 of 8 questions)
 
-The exit status is 0 when nothing was found, 1 for a leak and 2 when it could not check, so it can fail a build.
+The exit status is 0 when nothing was found, 1 for a leak and 2 when it could not check, so it can fail a build. The
+quick look ends with 1 or 2, never 0.
 
 ### Without a browser
 
@@ -78,7 +86,8 @@ messages. Each value near a question is then read as a pointer to one of its opt
 flag, a hash, base64, a sentence that names it. A field is reported when it picks the right option for question after
 question, more often than luck allows.
 
-You must already have the key to run it, so it is no help to someone trying to cheat.
+The quick look uses names instead, so it is far weaker. It finds only what a browser's developer tools would show anyone
+at a glance.
 
 ## How well it works
 
@@ -94,8 +103,8 @@ It did not get there on the first try. The real apps showed me three mistakes, n
   a question. I found that one by reading the code.
 - It accused a fair live quiz that shows the right answer only after each question closes.
 
-Before that I tried it on made-up apps. These 34 small quiz apps were written without sight of the detector. Each group was run once before looking at
-which ones leaked.
+Before that I tried it on 34 small made-up quiz apps, written without sight of the detector. Each group was run once
+before looking at which ones leaked.
 
 | Group | Leaks caught | Safe quizzes wrongly accused |
 | --- | --- | --- |
@@ -103,6 +112,9 @@ which ones leaked.
 | Next 20 apps, after fixing what the first group showed | 6 of 10 | 0 of 10 (one came back as "could not check") |
 
 After more fixes it catches 16 of those 18, but it has now seen them, so that is not a fair score.
+
+The quick look finds only 4 of those 18, as most of them hide the key under a plain name. At first it also accused 2 of
+the 16 safe ones, over a number that never changed; it no longer does. It accused none of 677 files of library code.
 
 ## What it cannot do
 

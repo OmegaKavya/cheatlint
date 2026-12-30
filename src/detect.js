@@ -16,27 +16,27 @@ const HASHES = { 32: 'md5', 40: 'sha1', 64: 'sha256', 96: 'sha384', 128: 'sha512
 
 const RANK = { leak: 0, mismatch: 1, later: 2, suspect: 3 };
 
-const isScalar = (v) => ['string', 'number', 'boolean'].includes(typeof v);
-const isBranch = (v) => v !== null && typeof v === 'object';
+export const isScalar = (v) => ['string', 'number', 'boolean'].includes(typeof v);
+export const isBranch = (v) => v !== null && typeof v === 'object';
 const isIndex = (k) => typeof k === 'number';
 const entries = (v) => (Array.isArray(v) ? v.map((x, i) => [i, x]) : Object.entries(v));
 const startsWith = (path, prefix) => prefix.length <= path.length && prefix.every((k, i) => k === path[i]);
-const pattern = (path) => path.map((k) => (isIndex(k) ? '*' : k)).join('\u0000');
+export const pattern = (path) => path.map((k) => (isIndex(k) ? '*' : k)).join('\u0000');
 // Addresses that differ only in a number or in what follows the question mark are one source.
 const sameSource = (where) => where.replace(/\?.*$/, '').replace(/\d+/g, '#').replace(/^(GET|POST|WebSocket) (?=.*socket)/, '');
 const at = (root, path) => path.reduce((v, k) => v?.[k], root);
 
-function show(path) {
+export function show(path) {
   return path.map((k, i) => (k === '*' || isIndex(k) ? '[*]' : i ? `.${k}` : k)).join('') || '(top level)';
 }
 
-function* walk(value, path = []) {
+export function* walk(value, path = []) {
   if (isBranch(value)) {
     yield { path, value };
     for (const [k, v] of entries(value)) yield* walk(v, [...path, k]);
   } else if (isScalar(value)) yield { path, value };
 }
-const scalars = (value) => [...walk(value)].filter((n) => isScalar(n.value));
+export const scalars = (value) => [...walk(value)].filter((n) => isScalar(n.value));
 
 /** Chance of at least `hits` successes when question i succeeds by luck with chance[i]. */
 export function luck(chance, hits) {
@@ -131,7 +131,7 @@ const decoders = {
  * For one question: reads a value as a pointer to an option, in every way that fits.
  * Returns a map from the way of reading to the option's place in the list shown.
  */
-function pointer(q, options, salts) {
+export function pointer(q, options, salts) {
   const items = options?.items ?? (q.options ?? [q.answer]).map((option, i) => ({ option, correct: i === Math.max(0, q.correct) }));
   const byText = new Map(items.map((x, i) => [x.option, i]));
   const names = new Map();
@@ -346,6 +346,7 @@ function inTurn(docs, hitsOf) {
  * reloads asks for the state of the quiz again, so the time counts from there.
  */
 const delay = (doc, q) => (doc?.live ? doc.time - Math.max(q.time, doc.acted) : 0);
+export const late = (doc, q) => delay(doc, q) > CLOSED;
 
 /**
  * Splits off what arrived when the question may have been closed. Showing the right answer then

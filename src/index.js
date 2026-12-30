@@ -4,6 +4,7 @@ import { readReply } from './received.js';
 export { detect, readAnswers } from './detect.js';
 export { expand, readText, scriptData } from './parse.js';
 export { readReply, readSaved } from './received.js';
+export { scan } from './scan.js';
 
 /** Opens a quiz in a browser. Loaded only when called, as it needs one installed. */
 export const collect = async (...args) => (await import('./collect.js')).collect(...args);

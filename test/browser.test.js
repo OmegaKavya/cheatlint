@@ -67,7 +67,7 @@ test('the command gives the right exit status for real pages', async () => {
 
 test('mistakes in how it is called end with status 2 and a reason', async () => {
   const ok = join(dir, 'answers.json');
-  const cases = [[['--answers', ok], /Usage/], [[base], /Usage/], [[`${base}/nowhere`, '--answers', ok], /error status/], [['http://127.0.0.1:9', '--answers', ok], /cheatlint: /],
+  const cases = [[['--answers', ok], /Usage/], [[`${base}/html-safe`], /NOT CHECKED/], [[`${base}/nowhere`, '--answers', ok], /error status/], [['http://127.0.0.1:9', '--answers', ok], /cheatlint: /],
     [[`${base}/html-safe`, '--answers', ok, '--click', 'Go'], /could not click "Go"/], [[`${base}/html-safe`, '--answers', ok, '--type', 'Code=1'], /could not type into "Code"/], [[base, '--answers', join(dir, 'none.json')], /no such file/]];
   await Promise.all(cases.map(async ([args, reason]) => {
     const r = await run(args);
