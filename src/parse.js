@@ -2,6 +2,7 @@
 // search works on JSON, scripts, HTML and storage alike.
 import { inflateSync } from 'node:zlib';
 import { parse as parseJs } from 'acorn';
+import { readRows, readXml } from './table.js';
 
 const MAX_NESTING = 5;
 
@@ -15,8 +16,15 @@ function tryJson(text) {
   }
 }
 
+/** Event streams, one JSON value a line, and numbered chunks such as `3:{...}` or Socket.IO's `42["question",{...}]`. */
+function lines(text) {
+  return text.split(/[\n\x00\x1e]/)
+    .map((l) => tryJson(l.replace(/^(?:data:|[0-9a-f]+:|4[0-6]\d*(?:-|(?=[/[{]))(?:\/[^,]*,)?\d*)\s*(?=\S)/i, '')))
+    .filter((v) => v !== null && typeof v === 'object');
+}
+
 function fromBase64(text) {
-  if (text.length < 12 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) return undefined;
+  if (text.length < 8 || !/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) return undefined;
   return Buffer.from(text, 'base64');
 }
 
@@ -29,6 +37,11 @@ function unpack(text) {
       const decoded = decodeURIComponent(text);
       if (decoded !== text) return unpack(decoded);
     } catch { /* not URL-encoded */ }
+  }
+  // Numbered parts of a streamed page, as `3:{...}`, one a line.
+  if (/^[0-9a-f]{1,4}:[[{"]/im.test(text)) {
+    const rows = lines(text);
+    if (rows.length) return rows;
   }
   const compressed = text.startsWith('.');
   const parts = text.replace(/^\./, '').split('.');
@@ -50,7 +63,7 @@ function unpack(text) {
 export function expand(value, depth = 0) {
   if (depth > MAX_NESTING) return value;
   if (typeof value === 'string') {
-    const inner = value.length > 11 ? unpack(value) : undefined;
+    const inner = value.length > 7 || /^\s*[[{]/.test(value) ? unpack(value) : undefined;
     return inner === undefined ? value : { '(decoded)': expand(inner, depth + 1) };
   }
   if (Array.isArray(value)) return value.map((v) => expand(v, depth));
@@ -76,6 +89,10 @@ function literal(node) {
       if (node.operator === '!') return !v;
       if (node.operator === '-') return -v;
       return UNKNOWN;
+    }
+    case 'BinaryExpression': {
+      const [a, b] = node.operator === '+' ? [literal(node.left), literal(node.right)] : [UNKNOWN];
+      return a === UNKNOWN || b === UNKNOWN || typeof a === 'object' || typeof b === 'object' ? UNKNOWN : a + b;
     }
     case 'ArrayExpression':
       return node.elements.map((e) => {
@@ -115,6 +132,7 @@ export function scriptData(source) {
   if (!tree) return undefined;
   const data = {};
   const compared = [];
+  const calls = Object.create(null);
   const add = (name, v) => {
     let key = name ?? 'data';
     for (let i = 2; key in data; i++) key = `${name ?? 'data'}#${i}`;
@@ -133,9 +151,16 @@ export function scriptData(source) {
       }
       continue;
     }
+    if ((node.type === 'CallExpression' || node.type === 'NewExpression') && node.arguments.length > 1) {
+      // One call for each question, as in new Question("...", ["a", "b"], 1).
+      const given = node.arguments.map(literal);
+      if (given.filter((v) => v !== UNKNOWN).length > 1 && given.some((v) => typeof v === 'string')) {
+        (calls[nameOf(node.callee) ?? 'call'] ??= []).push([node.start, given.map((v) => (v === UNKNOWN ? null : v))]);
+      }
+    }
     if (node.type === 'Literal' || node.type === 'TemplateLiteral') {
       const v = literal(node);
-      if (typeof v === 'string' && (name || v.length > 11)) add(name, v);
+      if (typeof v === 'string' && (name || v.length > 11 || /^\s*[[{]/.test(v))) add(name, v);
       if (node.type === 'Literal') continue;
     }
     if (node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator)) {
@@ -158,6 +183,9 @@ export function scriptData(source) {
     }
     stack.push(...children.reverse());
   }
+  if (Object.keys(calls).length) {
+    data['(calls)'] = Object.fromEntries(Object.entries(calls).map(([name, list]) => [name, list.sort((a, b) => a[0] - b[0]).map((c) => c[1])]));
+  }
   if (compared.length) data['(compared in code)'] = compared.sort((a, b) => a[0] - b[0]).map((c) => c[1]);
   return Object.keys(data).length ? data : undefined;
 }
@@ -171,10 +199,8 @@ export function readText(text, type = '') {
     const data = scriptData(body);
     return data && expand(data);
   }
-  // Event streams, one JSON value a line, numbered chunks such as `3:{...}`, and Socket.IO
-  // messages such as `42["question",{...}]`, which may name a channel and a message number.
-  const rows = body.split(/[\n\x00\x1e]/)
-    .map((l) => tryJson(l.replace(/^(?:data:|[0-9a-f]+:|4[0-6]\d*(?:-|(?=[/[{]))(?:\/[^,]*,)?\d*)\s*(?=\S)/i, '')))
-    .filter((v) => v !== null && typeof v === 'object');
+  if (/xml/.test(type) || /^\s*<\?xml/.test(body)) return expand(readXml(body));
+  if (/csv|tab-separated/.test(type)) return readRows(body);
+  const rows = lines(body);
   return rows.length ? expand(rows) : undefined;
 }

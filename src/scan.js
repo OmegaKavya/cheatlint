@@ -1,7 +1,8 @@
 // A quick look without the answers: finds fields that are named like an answer key and point at
 // one of the options beside them. It cannot tell a right key from a wrong one, nor find a key
 // under a plain name, so finding nothing here is not a pass.
-import { isBranch, isScalar, late, openings, pattern, pointer, scalars, show, walk } from './detect.js';
+import { late, openings, scalars, show, walk } from './detect.js';
+import { isBranch, isScalar, pattern, pointer } from './pointer.js';
 import { norm } from './text.js';
 
 const NAMED = /correct|answer|solution|(^|[^a-z])(key|ans|right)([^a-z]|$)|^is_?right|^right_?(option|choice|index)/i;
@@ -43,7 +44,7 @@ function optionLists(record) {
 function picks(value, { value: holder, keys, texts }) {
   const options = texts.map(norm);
   const items = keys.map((key, i) => ({ key, value: holder[key], option: options[i], correct: false }));
-  return pointer({ options, rawOptions: texts, correct: 0 }, { items, isMap: !Array.isArray(holder) }, [])(value).size > 0;
+  return pointer({ options, rawOptions: texts, correct: 0 }, { items, isMap: !Array.isArray(holder) })(value).size > 0;
 }
 
 /** @returns {{where: string, field: string, means: string, hits: number}[]} */

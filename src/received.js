@@ -38,5 +38,5 @@ export function readSaved(name, text) {
     if (!Array.isArray(har?.log?.entries)) throw new Error(`${name} is not a HAR recording`);
     return readRecording(har);
   }
-  return readReply(name, text, /\.[cm]?[jt]sx?$/i.test(name) ? 'javascript' : /\.html?$/i.test(name) ? 'html' : '');
+  return readReply(name, text, /\.[cm]?[jt]sx?$/i.test(name) ? 'javascript' : /\.html?$/i.test(name) ? 'html' : /\.xml$/i.test(name) ? 'xml' : /\.[ct]sv$/i.test(name) ? 'csv' : '');
 }

@@ -16,7 +16,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "grid": "node grid/run.js"
   },
   "dependencies": {
     "acorn": "^8.19.2",

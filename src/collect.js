@@ -1,52 +1,14 @@
 // Opens the quiz in a browser and keeps everything the page is given before anything is answered.
 import { chromium } from 'playwright-core';
 import { readHtml } from './html.js';
+import { readLive, readState, watchUnpacking } from './inpage.js';
 import { expand, readText } from './parse.js';
 
+const STREAM = /event-stream|ndjson|json-?seq|stream\+json|jsonl/;
 const MAX_BYTES = 15_000_000;
+// Headers that every site sends, or that name nothing but the connection.
+const USUAL = /^(accept|access-control|age$|allow$|alt-svc|cache|cf-|connection|content|cross-origin|date$|etag|expires|keep-alive|last-modified|link$|location|nel$|origin|permissions|pragma|referrer|report|server|set-cookie|strict|timing|trailer|transfer|upgrade|vary|via$|warning|www-|x-(powered-by|frame|content-type|xss|dns|download|permitted|ratelimit|request-id|cache|served|timer|robots|ua-))/i;
 const SKIP = /^(image|font|audio|video)\/|text\/css|wasm/;
-
-/** Runs in the page: the live document as nested plain objects, without its scripts. */
-function readLive() {
-  const walk = (el) => {
-    const out = {};
-    for (const a of el.attributes) out[`@${a.name}`] = a.value;
-    // The live state, which the attributes do not show.
-    if ('checked' in el && el.checked) out['@checked'] = 'checked';
-    const kids = [];
-    for (const n of el.childNodes) {
-      if (n.nodeType === 8 && n.data.trim()) kids.push({ '#comment': n.data });
-      if (n.nodeType !== 1 || n.localName === 'script' || n.localName === 'style') continue;
-      kids.push(walk(n));
-    }
-    const text = el.localName === 'html' || el.localName === 'body' ? '' : el.textContent.replace(/\s+/g, ' ').trim();
-    if (text && text.length < 2000) out['#text'] = text;
-    if (kids.length) out[el.localName] = kids;
-    return out;
-  };
-  return walk(document.documentElement);
-}
-
-/** Runs in the page: storage, and the global variables the page's own scripts made. */
-function readState() {
-  const store = (s) => Object.fromEntries(Object.keys(s).map((k) => [k, s.getItem(k)]));
-  const frame = document.createElement('iframe');
-  document.documentElement.append(frame);
-  const usual = new Set(Object.getOwnPropertyNames(frame.contentWindow));
-  frame.remove();
-  const globals = {};
-  for (const name of Object.getOwnPropertyNames(window)) {
-    if (usual.has(name) || /^\d+$/.test(name)) continue;
-    try {
-      const v = window[name];
-      if (typeof v === 'function' || v instanceof Node || v === window) continue;
-      const text = JSON.stringify(v);
-      if (text && text.length < 5_000_000) globals[name] = JSON.parse(text);
-    } catch { /* not plain data */ }
-  }
-  const safe = (f) => { try { return f(); } catch { return {}; } };
-  return { localStorage: safe(() => store(localStorage)), sessionStorage: safe(() => store(sessionStorage)), globals };
-}
 
 const place = (url) => {
   const u = new URL(url);
@@ -68,6 +30,9 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     const documents = [];
     const skipped = [];
     const reading = new Set();
+    const unpacked = [];
+    // A live quiz may ask for its state again and again, without anyone doing anything.
+    const watched = steps.some((s) => s.watch !== undefined);
     let clock = 0;
     let acted = Date.now();
     let watching = false;
@@ -76,46 +41,87 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     const add = (where, value, when = now(false)) => {
       if (value !== undefined && value !== null && typeof value === 'object') documents.push({ where, value, ...when });
     };
+    const bodies = new Set();
+    await context.exposeBinding('cheatlintReport', (_, text) => { unpacked.push([text, now(watched)]); });
+    await context.addInitScript(watchUnpacking);
+    const busy = new Set();
+    context.on('request', (r) => { if (!['eventsource', 'websocket', 'media', 'ping'].includes(r.resourceType())) busy.add(r); });
+    for (const end of ['requestfinished', 'requestfailed']) context.on(end, (r) => busy.delete(r));
     context.on('response', (response) => {
       const type = (response.headers()['content-type'] ?? '').toLowerCase();
       const status = response.status();
       if (SKIP.test(type) || status === 204 || status === 304 || (status >= 300 && status < 400)) return;
       const where = `${response.request().method()} ${place(response.url())}`;
-      // The messages of a stream are read one by one below; its body never ends.
-      if (type.includes('event-stream') && response.request().resourceType() === 'eventsource') return;
-      // A live quiz may ask for its state again and again, without anyone doing anything.
-      const when = now(steps.some((s) => s.watch !== undefined));
-      const job = response.body().then((bytes) => {
+      const when = now(watched);
+      const extra = Object.fromEntries(Object.entries(response.headers()).filter(([k]) => !USUAL.test(k)));
+      if (Object.keys(extra).length) add(`${where}, headers`, expand(extra), when);
+      // A stream is read bit by bit below, as its body may never end.
+      if (STREAM.test(type)) return busy.delete(response.request());
+      const ended = Promise.race([response.body(), new Promise((_, no) => { setTimeout(no, 20_000, new Error('the reply never ended')).unref(); })]);
+      const job = ended.then((bytes) => {
         if (bytes.length > MAX_BYTES) return skipped.push(`${where} (larger than 15 MB)`);
         const text = bytes.toString('utf8');
+        bodies.add(text);
         if (type.includes('html')) return readHtml(where, text).forEach((d) => add(d.where, d.value, when));
         return add(where, readText(text, type), when);
       }, (e) => skipped.push(`${where} (${e.message.split('\n')[0]})`)).finally(() => reading.delete(job));
       reading.add(job);
     });
-    const page = await context.newPage();
-    page.on('websocket', (ws) => ws.on('framereceived', ({ payload }) => {
-      if (typeof payload === 'string') add(`WebSocket ${place(ws.url())}`, readText(payload), now(true));
-      else skipped.push(`WebSocket ${place(ws.url())} (binary message)`);
-    }));
-    const network = await context.newCDPSession(page);
-    const streams = new Map();
-    network.on('Network.requestWillBeSent', ({ requestId, type, request }) => { if (type === 'EventSource') streams.set(requestId, `${request.method} ${place(request.url)}`); });
-    network.on('Network.eventSourceMessageReceived', ({ requestId, eventName, data }) => {
-      const value = readText(data);
-      if (value !== null && typeof value === 'object') add(streams.get(requestId) ?? 'event stream', { [eventName || 'message']: value }, now(true));
-    });
-    await network.send('Network.enable');
+    let page;
     const troubles = [];
-    page.on('pageerror', (e) => troubles.push(e.message.split('\n')[0]));
-    page.on('response', (r) => { if (r.status() >= 400) troubles.push(`${place(r.url())} answered with status ${r.status()}`); });
+    // Sets up every page of the quiz, as some open the questions in a window of their own.
+    const follow = async (opened) => {
+      page = opened;
+      opened.on('close', () => { page = context.pages().at(-1) ?? page; });
+      opened.on('websocket', (ws) => ws.on('framereceived', ({ payload }) => {
+        const text = typeof payload === 'string' ? payload : payload.toString('utf8');
+        const value = readText(text);
+        bodies.add(text.replace(/^[\d-]+(?=[[{])/, ''));
+        if (typeof payload === 'string' || (value && !text.includes('\ufffd'))) add(`WebSocket ${place(ws.url())}`, value, now(true));
+        else skipped.push(`WebSocket ${place(ws.url())} (binary message)`);
+      }));
+      opened.on('pageerror', (e) => troubles.push(e.message.split('\n')[0]));
+      opened.on('response', (r) => { if (r.status() >= 400) troubles.push(`${place(r.url())} answered with status ${r.status()}`); });
+      opened.on('dialog', (d) => (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {}));
+      const network = await context.newCDPSession(opened);
+      const streams = new Map();
+      const read = (id, data) => {
+        const stream = streams.get(id);
+        if (!stream || !data) return;
+        stream.text += stream.decoder.decode(Buffer.from(data, 'base64'), { stream: true });
+        const lines = stream.text.split(/\r?\n/);
+        stream.text = lines.pop();
+        for (const line of lines) {
+          if (/^event:/.test(line)) stream.event = line.slice(6).trim();
+          if (!line) stream.event = undefined;
+          const value = readText(line);
+          bodies.add(line.replace(/^data:\s*/, ''));
+          if (value !== null && typeof value === 'object') add(stream.where, { [stream.event ?? 'message']: Array.isArray(value) && value.length === 1 ? value[0] : value }, now(true));
+        }
+      };
+      network.on('Network.requestWillBeSent', ({ requestId, request }) => streams.set(requestId, { where: `${request.method} ${place(request.url)}`, text: '', decoder: new TextDecoder() }));
+      network.on('Network.responseReceived', ({ requestId, response }) => {
+        if (!STREAM.test(response.mimeType) && !STREAM.test(response.headers['content-type'] ?? '')) return streams.delete(requestId);
+        return network.send('Network.streamResourceContent', { requestId }).then(({ bufferedData }) => read(requestId, bufferedData), () => {});
+      });
+      network.on('Network.dataReceived', ({ requestId, data }) => read(requestId, data));
+      network.on('Network.loadingFinished', ({ requestId }) => { read(requestId, Buffer.from('\n').toString('base64')); streams.delete(requestId); });
+      await network.send('Network.enable');
+    };
+    let opening;
+    await follow(await context.newPage());
+    context.on('page', (opened) => { opening = follow(opened).then(() => opened.waitForLoadState('load', { timeout: 10_000 })).catch(() => {}); });
     // A step that finds nothing is often a page that did not start.
     const failed = (what) => new Error(what + (troubles.length ? `. The page had trouble: ${troubles.slice(0, 3).join('; ')}` : ''));
-    page.on('dialog', (d) => (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {}));
 
     const settle = async () => {
-      // Pages that poll never go quiet, so this wait is allowed to run out.
-      await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+      await opening;
+      // Quiet for half a second. Streams stay open for ever, and pages that poll may never go quiet.
+      const end = Date.now() + 10_000;
+      for (let quiet = Date.now(); Date.now() < end && Date.now() - quiet < 500;) {
+        if (busy.size) quiet = Date.now();
+        await page.waitForTimeout(50);
+      }
       await page.waitForTimeout(wait);
     };
     const response = await page.goto(url, { waitUntil: 'load', timeout }).catch((e) => {
@@ -126,7 +132,10 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     if (response && !response.ok()) throw new Error(`${url} answered with status ${response.status()}`);
     await settle();
     const readPage = async (label) => {
-      add(`the page${label}`, expand(await page.evaluate(readLive)));
+      for (const frame of page.frames()) {
+        const name = frame === page.mainFrame() ? '' : `, frame ${place(frame.url() || 'about:blank')}`;
+        await frame.evaluate(readLive).then((v) => add(`the page${label}${name}`, expand(v)), () => {});
+      }
     };
     await readPage('');
     const again = async () => {
@@ -136,9 +145,27 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
       await settle();
       await readPage(' after a reload');
     };
+    // Variables made with let and const at the top of a script, which the window does not hold.
+    const readNames = async () => {
+      const runtime = await context.newCDPSession(page);
+      const out = {};
+      try {
+        const { names } = await runtime.send('Runtime.globalLexicalScopeNames');
+        for (const name of names.slice(0, 500)) {
+          const { result } = await runtime.send('Runtime.evaluate', { expression: `(() => { try { const v = ${name}; return typeof v === 'object' && !(v instanceof Node) ? JSON.stringify(v)?.slice(0, 5e6) : undefined; } catch { return undefined; } })()`, returnByValue: true });
+          try { if (result.value) out[name] = JSON.parse(result.value); } catch { /* cut short */ }
+        }
+      } catch { /* the page moved on */ }
+      await runtime.detach().catch(() => {});
+      return out;
+    };
     const readStores = async () => {
-      for (const [name, value] of Object.entries(await page.evaluate(readState))) {
-        if (Object.keys(value).length) add(name === 'globals' ? 'global variables' : name, expand(value));
+      for (const frame of page.frames()) {
+        const main = frame === page.mainFrame();
+        const got = await frame.evaluate(readState, main ? await readNames() : {}).catch((e) => { if (main) throw e; return {}; });
+        for (const [name, value] of Object.entries(got)) {
+          if (Object.keys(value).length) add(main ? name : `${name}, frame ${place(frame.url() || 'about:blank')}`, expand(value));
+        }
       }
       const cookies = await context.cookies(page.url());
       if (cookies.length) add('cookies', expand(Object.fromEntries(cookies.map((c) => [c.name, c.value]))));
@@ -184,6 +211,8 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
 
     await Promise.allSettled([...reading]);
     await readStores();
+    // Leaves out what the page only parsed as it came.
+    for (const [text, when] of unpacked) if (!bodies.has(text)) add('data the page unpacked', expand(JSON.parse(text)), when);
     documents.sort((a, b) => a.at - b.at);
     return { documents: documents.map(({ at, ...document }) => document), skipped };
   } finally {

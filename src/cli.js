@@ -140,8 +140,12 @@ async function main() {
     console.log('\nWorth a look, too little to be sure:');
     list(suspects, 4);
   }
-  if (result.shown && result.shown < result.total) console.log(`\n${result.total - result.shown} of ${result.total} questions never appeared, so nothing is known about them.`);
-  if (skipped.length) console.log(`\nCould not read: ${skipped.map(plain).join('; ')}`);
+  const gaps = [];
+  if (result.shown && result.shown < result.total) gaps.push(`${result.total - result.shown} of ${result.total} questions never appeared, so nothing is known about them`);
+  if (!leaks.length && result.shown && result.needed) gaps.push(`only ${result.shown} question${result.shown > 1 ? 's were' : ' was'} seen, too few to notice a key under a plain name such as "x": this quiz needs about ${result.needed}`);
+  for (const f of leaks.length ? [] : [...new Map(result.unread.map((u) => [plainField(u), u])).values()].slice(0, 3)) gaps.push(`${plain(f.field)} in ${plain(f.where)} looks like a hash, and is different for every question. If it is made from the answer without a secret, it can be worked out`);
+  for (const s of new Set(skipped)) gaps.push(`could not read ${plain(s)}`);
+  if (gaps.length) console.log(`\nWhat this run could not check:\n${gaps.map((g) => `  - ${g}`).join('\n')}`);
   return status;
 }
 

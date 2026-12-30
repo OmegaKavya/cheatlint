@@ -30,6 +30,13 @@ function readTree(source) {
 /** The page and its inline scripts, each as { where, value }. */
 export function readHtml(where, source) {
   const { tree, scripts } = readTree(source);
+  // A page streamed by Next.js comes as pieces of one text, cut anywhere.
+  const pieces = scripts.map((s) => s.text.match(/__next_f\.push\(\[1,\s*("[^]*")\]\)/)?.[1]);
+  if (pieces.some(Boolean)) {
+    const text = pieces.filter(Boolean).map((p) => { try { return JSON.parse(p); } catch { return ''; } }).join('');
+    scripts.push({ id: 'streamed', text });
+    pieces.forEach((p, i) => { if (p) scripts[i].text = ''; });
+  }
   return [{ where, value: expand(tree) }, ...scripts.filter((s) => s.text.trim()).map((s) => ({
     where: `${where}, inline script${s.id ? ` #${s.id}` : ''}`,
     value: readText(s.text) ?? expand(scriptData(s.text) ?? null),
