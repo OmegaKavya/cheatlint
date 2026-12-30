@@ -9,7 +9,7 @@ const plain = (text) => text.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (all, name) =>
 
 /** An element becomes its text, or an object with "@name" for attributes and the children by name, as a list where there are several. */
 export function readXml(text) {
-  const root = { kids: {}, text: '' };
+  const root = { kids: Object.create(null), text: '' };
   const stack = [root];
   const tidy = (kids) => Object.fromEntries(Object.entries(kids).map(([k, list]) => [k, list.length > 1 ? list : list[0]]));
   const close = () => {
@@ -25,7 +25,7 @@ export function readXml(text) {
     else if (cdata !== undefined) top.text += cdata;
     else if (chars) top.text += plain(chars);
     else if (name) {
-      stack.push({ name, kids: {}, text: '', attrs: Object.fromEntries([...attrs.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [`@${m[1]}`, plain(m[2] ?? m[3])])) });
+      stack.push({ name, kids: Object.create(null), text: '', attrs: Object.fromEntries([...attrs.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [`@${m[1]}`, plain(m[2] ?? m[3])])) });
       if (single) close();
     } else if (end && stack.length > 1) close();
   }

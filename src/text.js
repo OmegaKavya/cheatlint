@@ -16,9 +16,9 @@ function stripTags(text) {
   return plain.trim() ? plain : out;
 }
 
-/** Text as a learner reads it: no markup or entities, one kind of quote and space, lower case. */
-export function norm(value) {
-  return stripTags(String(value))
+/** Text as a learner reads it: no markup or entities, one kind of quote and space, and lower case unless `cased`. */
+export function norm(value, cased = false) {
+  const text = stripTags(String(value))
     .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (all, name) => {
       if (name[0] !== '#') return ENTITIES[name.toLowerCase()] ?? all;
       const code = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
@@ -27,8 +27,8 @@ export function norm(value) {
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201c\u201d]/g, '"')
     .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+    .trim();
+  return cased ? text : text.toLowerCase();
 }
 
 const wordChar = (c) => c !== undefined && /[\p{L}\p{N}]/u.test(c);

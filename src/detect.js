@@ -11,12 +11,29 @@ import { findWords, norm } from './text.js';
 const LUCK = 0.01;             // chance of a false alarm accepted for one run
 const CLOSED = 2500;           // milliseconds after which a live quiz may have closed a question
 const NO_OPTIONS = 1 / 20;     // chance that an unrelated value equals a typed answer
-const TELLING = /correct|answer|solution|solve|right|truth|valid|(^|[^a-z])(key|ans|sol|expected)([^a-z]|$)/i;
+const KEY = /^(is)?(correct|right|answer|solution|solve|truth|valid|expected)|(correct|answers?|solutions?)$|^(key|ans|sol)$/;
+// Names that sound like a key and hold a count, a setting or what the player gave.
+const NOT_A_KEY = /answered|(^|_)(your|user|my|given|chosen|selected|max|min|maximum|minimum|num|number)_?(of_)?(correct_?|right_?|wrong_?)?answers?|answers?_?(count|time|limit|type|by|at|url|required|needed|allowed)$|count$|total|last|prev|bonus|streak|score|points|marks?$/;
+const WRONG = /incorrect|wrong/;
 
 const LOWEST = Symbol('lowest');
 const HIGHEST = Symbol('highest');
 const PRAISED = Symbol('praised');
 const RANK = { leak: 0, mismatch: 1, later: 2, suspect: 3 };
+
+const snake = (name) => name.replace(/([a-z\d])([A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$1$3_$2').toLowerCase();
+/** Whether a name that sounds like a key holds something else, such as answersCount. */
+export const notKey = (name) => WRONG.test(snake(name)) || NOT_A_KEY.test(snake(name));
+
+/** Whether a field is named like an answer key. As a mark, "incorrect: no" is one as well. */
+function telling(path, mark) {
+  const name = snake(String(path.filter((k) => k !== '*' && k !== '(text)' && !isIndex(k)).at(-1) ?? ''));
+  if (WRONG.test(name)) return /^(false|0|no|n)$/i.test(mark);
+  return !NOT_A_KEY.test(name) && name.split(/[^a-z]+/).some((w) => KEY.test(w));
+}
+
+/** Findings too small to prove a leak that should not pass either: named like a key, and right for most of what was seen. */
+export const unsure = ({ findings, shown }) => findings.filter((f) => f.level === 'suspect' && f.named && f.seen * 2 > shown);
 
 const startsWith = (path, prefix) => prefix.length <= path.length && prefix.every((k, i) => k === path[i]);
 // Addresses that differ only in a number or in what follows the question mark are one source.
@@ -73,7 +90,7 @@ function sightings(doc, questions) {
 /** The place that lists the options, as [{ key, value, option }] in the order shown, outside the places in `skip`. */
 function findOptions(record, q, skip = []) {
   if (!q.options) return undefined;
-  const texts = scalars(record).filter((n) => n.value !== '' && !skip.some((base) => startsWith(n.path, base))).map((n) => ({ path: n.path, text: norm(n.value), bare: typeof n.value === 'boolean' }));
+  const texts = scalars(record).filter((n) => n.value !== '' && !skip.some((base) => startsWith(n.path, base))).map((n) => ({ path: n.path, text: norm(n.value, q.cased), bare: typeof n.value === 'boolean' }));
   // A bare true beside the text "True" is a mark, unless the options themselves are bare.
   for (const [loose, bare] of [[false, false], [false, true], [true, false]]) {
     const places = q.options.map((o) => texts.filter((t) => (bare || !t.bare) && (loose
@@ -247,7 +264,11 @@ function linesUp(docs, group, total, pushed) {
   for (const doc of docs) {
     const adder = (path, note) => (how, pick) => {
       const picked = rows.map((_, i) => pick(i));
-      if (picked.every((v) => v !== undefined && v !== null)) picked.forEach((v, i) => extra[i].push({ doc, path, how, note, value: v }));
+      if (!picked.every((v) => v !== undefined && v !== null)) return;
+      // A bank of all the words, in any order, matches forwards or backwards by luck once in a while.
+      const words = !how.startsWith('by') && !rows.some((r) => r.q.options) && picked.every(isScalar) ? new Set(picked.map((v) => rows.findIndex((r) => findWords(norm(v), r.q.answer) !== -1))) : new Set();
+      const odds = words.size === rows.length && !words.has(-1) ? 2 / rows.reduce((n, _, i) => n * (i + 1), 1) : 0;
+      picked.forEach((v, i) => extra[i].push({ doc, path, how, note, odds, value: v }));
     };
     for (const { path, value } of doc.branches) {
       if (own(doc, path)) continue;
@@ -332,7 +353,7 @@ function findTables(docs) {
       const size = Array.isArray(value) ? value.length : Object.keys(value).length;
       if (size < 3 || size > 5000) continue;
       if (!Array.isArray(value)) tables.push({ doc, path, how: 'by option', rows: new Map(Object.entries(value).map(([k, v]) => [norm(k), v])) });
-      else if (value.every(isScalar)) tables.push({ doc, path, how: 'holds', set: new Set(value.map(norm)) });
+      else if (value.every(isScalar)) tables.push({ doc, path, how: 'holds', set: new Set(value.map((t) => norm(t))) });
       else if (value.every(isBranch)) {
         for (const field of Object.keys(value[0]).filter((k) => isScalar(value[0][k]))) {
           const names = value.map((v) => norm(v[field]));
@@ -409,7 +430,12 @@ export function openings(seen) {
  * How long after its question a live quiz sent this, in milliseconds. A player who clicks or
  * reloads asks for the state of the quiz again, so the time counts from there.
  */
-const delay = (doc, q) => (doc?.live ? doc.time - Math.max(q.time, doc.acted) : 0);
+const delay = (doc, q) => {
+  if (!doc?.live) return 0;
+  // Once the next question is open, this one is closed, whatever the player does. One that comes
+  // right after it was only loaded ahead.
+  return doc.time - (doc.time > q.closed ? q.time : Math.max(q.time, doc.acted));
+};
 export const late = (doc, q) => delay(doc, q) > CLOSED;
 
 /**
@@ -450,7 +476,7 @@ function asides(part, options, names) {
     const cells = Object.values(value);
     if (cells.length !== n) continue;
     // By the name of the option where there is one, else in the order shown.
-    const told = Array.isArray(value) ? cells.map((c) => (isBranch(c) ? Object.values(c).filter(isScalar).map(norm) : [])) : Object.keys(value).map((k) => [norm(k)]);
+    const told = Array.isArray(value) ? cells.map((c) => (isBranch(c) ? Object.values(c).filter(isScalar).map((t) => norm(t)) : [])) : Object.keys(value).map((k) => [norm(k)]);
     const known = [new Map(items.map((x, i) => [x.option, i])), ...[...names.values()].map((x) => x.map)];
     const order = known.map((map) => told.map((t) => t.map((v) => map.get(v)).find((i) => i !== undefined))).find((o) => new Set(o).size === n && !o.includes(undefined));
     const sorted = [];
@@ -502,6 +528,17 @@ function fieldName(root, path, q) {
   }).join('\u0000');
 }
 
+/** Texts that stand in one list with a typed answer, and are no other way to write it. */
+function choicesIn(record, q) {
+  const lists = new Map();
+  for (const { path, value } of isBranch(record) ? scalars(record) : []) {
+    const name = pattern(path);
+    if (!lists.has(name)) lists.set(name, new Set());
+    if (typeof value !== 'boolean' && value !== '') lists.get(name).add(norm(value));
+  }
+  return [...lists.values()].filter((list) => list.has(q.answer)).flatMap((list) => [...list].filter((t) => findWords(t, q.answer) === -1));
+}
+
 /** Reads every field around one group of questions as a possible pointer to an option. */
 function examine(rows, extra, salts, tables, shared) {
   const fields = new Map();
@@ -518,7 +555,10 @@ function examine(rows, extra, salts, tables, shared) {
     values.forEach((v, k) => { if (values.indexOf(v) === k && values.lastIndexOf(v) === k) ways.set(v, k); });
     // Ids given in the order of writing can put the right option first or last.
     const numbers = values.map((v) => (/^-?\d+(\.\d+)?$/.test(v) ? Number(v) : NaN));
-    if (!numbers.some(Number.isNaN) && new Set(numbers).size === numbers.length) {
+    // "Which is the largest?" has its answer in the numbers the player reads.
+    const shown = (rows[i].options?.items.map((x) => x.option) ?? q.options).map((o) => o.replace(/[^\d.-]/g, ''));
+    const itself = values.every((v, k) => shown[k] !== '' && Number(shown[k]) === numbers[k]);
+    if (!itself && !numbers.some(Number.isNaN) && new Set(numbers).size === numbers.length) {
       ways.set(LOWEST, numbers.indexOf(Math.min(...numbers)));
       ways.set(HIGHEST, numbers.indexOf(Math.max(...numbers)));
     }
@@ -552,16 +592,20 @@ function examine(rows, extra, salts, tables, shared) {
     row.names = row.options ? namesOf(row.options) : new Map();
     row.size = row.options?.items.length ?? q.options?.length;
     row.right = Math.max(0, row.options ? row.options.items.findIndex((x) => x.correct) : q.correct);
+    // Without options in the answers file, a list that holds the answer among others is a set of choices.
+    const choices = q.options ? [] : choicesIn(record.value, q);
+    row.choices = choices.length > 0;
     // A hash may also mix in the question's own id.
     const short = (v) => (isBranch(v) ? Object.values(v).filter((x) => isScalar(x) && String(x).length <= 40 && !/\s/.test(x)).slice(0, 4).map(String) : []);
     const ids = salts.length ? [...new Set([...short(record.near), ...(record.flat ? [] : short(record.value))])] : [];
-    return pointer(q, row.options, { salts, ids, memo, shared, turn: i });
+    return pointer(choices.length ? { ...q, choices } : q, row.options, { salts, ids, memo, shared, turn: i });
   });
 
   // Names that tell the options of one question from those of the next.
   const telling = rows.every((r) => r.options) ? [...new Set(rows.flatMap((r) => [...r.names.keys()]))].filter((n) => rows.every((r) => r.names.has(n)))
     .map((n) => rows.map((r) => { const { map } = r.names.get(n); const out = []; for (const [v, k] of map) out[k] = v; return out; })) : [];
-  if (rows.every((r) => r.options)) telling.push(rows.map((r) => r.options.items.map((x) => x.option)));
+  const texts = rows.every((r) => r.options) ? rows.map((r) => r.options.items.map((x) => x.option)) : undefined;
+  if (texts) telling.push(texts);
   const own = telling.filter((lists) => lists.every((l) => l.length && !l.includes(undefined)) && new Set(lists.map((l) => [...l].sort().join('\u0000'))).size === rows.length);
 
   const raw = [];
@@ -620,8 +664,9 @@ function examine(rows, extra, salts, tables, shared) {
         const x = items.find((y) => y.option === o.option);
         const out = new Map();
         if (!isBranch(x.value)) {
-          out.set('(text around the option)', String(x.value).trim().toLowerCase().replace(x.option, ''));
-          out.set('(space after the option)', /\s$/.test(String(x.value)) ? 'yes' : 'no');
+          const text = String(x.value);
+          out.set('(text around the option)', (q.cased ? text : text.toLowerCase()).trim().replace(x.option, ''));
+          out.set('(space after the option)', /\s$/.test(text) ? 'yes' : 'no');
           return out;
         }
         for (const v of scalars(x.value)) {
@@ -630,12 +675,17 @@ function examine(rows, extra, salts, tables, shared) {
         }
         return out;
       });
+      // Whether an option happens to read as code says nothing about it.
+      const readable = (p) => cells.every((m) => [...m.keys()].some((k) => k.startsWith(p.slice(0, p.indexOf('(decoded)') + 9))));
       for (const p of new Set(cells.flatMap((m) => [...m.keys()]))) {
+        if (p.includes('(decoded)') && !readable(p)) continue;
         onOptions(`${from}\u0001option\u0001${p}`, part, [...part.path, ...base, '*', ...p.split('\u0000')], i, cells.map((m) => m.get(p)));
       }
     }
 
     for (const lists of own) {
+      // Tables are kept in lower case, where these options are all alike.
+      if (q.cased && lists === texts) continue;
       const mine = lists[i];
       for (const table of tables) {
         if (table.doc === row.doc && startsWith(table.path, row.record.path) && row.record.path.length) continue;
@@ -710,24 +760,25 @@ function judge(rows, { fields, spots }) {
   const tries = Math.max(1, guesses.size, typed);
   for (const { f, way, seen, same, hits } of readings) {
     if (same || !f.part.doc || hits / seen.length < 0.8) continue;
-    const p = luck(seen.map(chance), hits) * tries;
+    const p = Math.max(luck(seen.map(chance), hits) * tries, f.part.odds ?? 0);
     const all = hits === seen.length;
-    const told = TELLING.test(String(f.path.filter((k) => k !== '*' && !isIndex(k)).at(-1) ?? ''));
+    const told = telling(f.path, f.flag && typeof way !== 'symbol' ? way : undefined);
     const sure = f.flag ? f.clear : !/^(the (position|letter|bit)[^(]*|short for.*|.*but the right one)$/.test(way);
     let level;
     if (seen.length >= 2 && p < LUCK) level = 'leak';
     // Where most of it came late, one early hit may be a reload just after a question closed.
-    else if (told && all && (seen.length >= 3 || (sure && !f.mixed))) level = 'leak';
+    // Any number is some fixed step away from a position, so there the name is not enough.
+    else if (told && all && !/, plus /.test(way?.description ?? way) && (seen.length >= 3 || (sure && !f.mixed))) level = 'leak';
     else if (all && (told ? sure || !f.flag : seen.length >= 3 && p < 0.5)) level = 'suspect';
     if (!level || (f.late && level !== 'leak')) continue;
     if (f.late) level = 'later';
     const means = !f.flag ? way : way === PRAISED ? 'says "correct" on the right option only' : typeof way === 'symbol' ? `is the ${way.description} on the right option` : way === undefined ? 'is missing on the right option only' : `is "${String(way).slice(0, 40)}" on the right option only`;
-    out.push({ level, where: f.part.doc.where, field: show(f.path), means: f.part.note ? `${means} (${f.part.note})` : means, hits, seen: seen.length, luck: Math.min(1, p), told, ...(f.late && { after: Math.floor(f.late / 1000) }) });
+    out.push({ level, where: f.part.doc.where, field: show(f.path), means: f.part.note ? `${means} (${f.part.note})` : means, hits, seen: seen.length, luck: Math.min(1, p), named: told, ...(f.late && { after: Math.floor(f.late / 1000) }) });
   }
   // A field with a telling name that always picks an option, but not the one in the answers file:
   // one of the two is wrong, and a pass would hide it.
   for (const { f, way, seen, same, hits } of readings) {
-    const told = TELLING.test(String(f.path.filter((k) => k !== '*' && !isIndex(k)).at(-1) ?? ''));
+    const told = telling(f.path);
     const picks = f.flag ? typeof way !== 'symbol' && /^(true|1|yes)$/i.test(way) : way === 'the right answer';
     if (same || f.late || !told || !picks || !f.part.doc || seen.length < 3 || hits / seen.length >= 0.8 || !seen.every((i) => rows[i].size && f.cells[i].has(way))) continue;
     out.push({ level: 'mismatch', where: f.part.doc.where, field: show(f.path), means: 'always picks one option, and agrees with your answers file', hits, seen: seen.length, luck: 1 });
@@ -754,21 +805,28 @@ export function readAnswers(list) {
     const fail = (why) => { throw new Error(`answers, question ${i + 1}: ${why}`); };
     if (typeof item?.question !== 'string' || !norm(item.question)) fail('"question" is missing');
     if (item.answer === undefined || item.answer === null || !norm(item.answer)) fail('"answer" is missing');
-    const answer = norm(item.answer);
+    let answer = norm(item.answer);
     let options;
+    let cased = false;
     if (item.options !== undefined) {
       if (!Array.isArray(item.options) || item.options.length < 2) fail('"options" must list at least two');
-      options = item.options.map(norm);
+      options = item.options.map((o) => norm(o));
+      // Options such as "int" and "Int" differ only in capitals, which then matter.
+      if (options.filter((o) => o === answer).length > 1) {
+        cased = true;
+        answer = norm(item.answer, true);
+        options = item.options.map((o) => norm(o, true));
+      }
       if (options.filter((o) => o === answer).length !== 1) fail(`"answer" must be the text of exactly one option, and is "${item.answer}"`);
     }
-    return { text: item.question, norm: norm(item.question), rawAnswer: String(item.answer), rawOptions: item.options?.map(String), answer, options, correct: options ? options.indexOf(answer) : -1 };
+    return { text: item.question, norm: norm(item.question), rawAnswer: String(item.answer), rawOptions: item.options?.map(String), answer, options, cased, correct: options ? options.indexOf(answer) : -1 };
   });
 }
 
 /**
- * @param {{where: string, value: any, live?: boolean, time?: number, acted?: number}[]} documents
- *   what the browser received. `live` marks what the server sent unasked, at `time`; `acted` is when
- *   the player last did something.
+ * @param {{where: string, value: any, live?: boolean, asked?: boolean, time?: number, acted?: number}[]} documents
+ *   what the browser received. `live` marks what a live quiz sent, at `time`, `asked` what of it came
+ *   because the player did something, and `acted` is when that last happened.
  * @param {{question: string, options?: string[], answer: string}[]} answers
  */
 export function detect(documents, answers) {
@@ -786,10 +844,10 @@ export function detect(documents, answers) {
     hitsOf.set(doc, hits);
     for (const hit of hits) {
       shown.add(hit.q);
-      seen.push({ key: hit.q, time: doc.time, alone: hits.every((h) => h.q === hit.q) });
+      seen.push({ key: hit.q, time: doc.time, live: doc.live, alone: hits.every((h) => h.q === hit.q) });
       const row = { q: hit.q, doc, record: recordOf(doc, hit, hits) };
       // Repeated updates are told apart by their fields, so that a key is timed from the first one to hold it.
-      const id = [sameSource(doc.where), row.record.kind, ...(doc.live ? new Set(scalars(row.record.value).filter((n) => n.value !== '').map((n) => pattern(n.path))) : [])].join('\u0001');
+      const id = [sameSource(doc.where), row.record.kind, ...(doc.live && !doc.asked ? new Set(scalars(row.record.value).filter((n) => n.value !== '').map((n) => pattern(n.path))) : [])].join('\u0001');
       if (!groups.has(id)) groups.set(id, new Map());
       const first = groups.get(id).get(hit.q);
       if (!first) groups.get(id).set(hit.q, row);
@@ -809,7 +867,7 @@ export function detect(documents, answers) {
   for (const doc of docs) {
     if (hitsOf.get(doc).length) continue;
     const where = sameSource(doc.where);
-    if (doc.live) put(live, `${where}\u0001${shapeOf(doc)}`, doc);
+    if (doc.live && !doc.asked) put(live, `${where}\u0001${shapeOf(doc)}`, doc);
     else {
       put(quiet, where, doc);
       // The last part of an address may be the id or name of the question.
@@ -823,7 +881,9 @@ export function detect(documents, answers) {
   const tables = findTables(others);
   const shared = new Map();
   const opened = openings(seen);
+  const alone = new Set(seen.filter((s) => s.alone && s.live).map((s) => s.key));
   for (const q of questions) q.time = opened.get(q) ?? Infinity;
+  for (const q of questions) q.closed = alone.has(q) ? Math.min(...[...alone].map((o) => o.time).filter((t) => t > q.time + CLOSED)) : Infinity;
   // A list of answers with no questions beside it can still follow the order of the answers file.
   if (questions.length >= 2 && shown.size) groups.set('', new Map(questions.map((q) => [q, { q, record: { path: [], id: '', value: undefined } }])));
 
@@ -845,8 +905,7 @@ export function detect(documents, answers) {
     if (!turn && rows[0].doc && (!most || verdict.seen > most.seen)) most = verdict;
     for (const f of verdict.found) {
       // Matched by time alone, one or two hits are not proof.
-      const named = f.told && f.hits === f.seen;
-      delete f.told;
+      const named = f.named && f.hits === f.seen;
       if (turn && f.level === 'leak' && (f.seen < 3 || (!named && f.luck * turns.length > LUCK))) f.level = 'suspect';
       if (f.level === 'suspect' && ahead.includes(group)) continue;
       const id = `${sameSource(f.where)}\u0001${f.field}`;
@@ -861,6 +920,7 @@ export function detect(documents, answers) {
     // What this run cannot speak for.
     needed: most && most.needed > most.seen ? most.needed : undefined,
     unread: [...puzzles].filter(([id]) => !known.has(id)).map(([, f]) => f),
+    choices: new Set([...groups.values()].flatMap((g) => [...g.values()].filter((r) => r.choices).map((r) => r.q))).size || undefined,
     shown: questions.filter((q) => shown.has(q)).length, total: questions.length, missing: questions.filter((q) => !shown.has(q)).map((q) => q.text),
   };
 }

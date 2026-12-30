@@ -29,6 +29,9 @@ const PAGES = {
   '/comes-back-on-reload': [`<script>${show}if(sessionStorage.seen)fetch('/with-key.json');sessionStorage.seen=1;show(${JSON.stringify(SAFE)});onbeforeunload=()=>'stay?'</script>`, 1],
   '/no-reload': [`<script>${show}if(sessionStorage.seen)fetch('/with-key.json');sessionStorage.seen=1;show(${JSON.stringify(SAFE)})</script>`, 0, ['--no-reload']],
   '/stream': [`<script>${show}new EventSource('/events').addEventListener('quiz',e=>show(JSON.parse(e.data)))</script>`, 1, ['--watch', '0.5', '--reload', '--watch', '0.5']],
+  // Each answer is kept once its question has closed, and is still there when the player clicks on.
+  '/live-fair': [`<button>Thanks</button><div></div><script>window.past=[];let q;new EventSource('/live').onmessage=e=>{const d=JSON.parse(e.data);if(d.question){q=d;document.querySelector('div').textContent=q.question+' '+q.options.join(', ')}else past.push({question:q.question,right:d.right})}</script>`, 0, ['--watch', '20', '--click', 'Thanks']],
+  '/broken-reply': [`<script>${show}show(${JSON.stringify(SAFE)});fetch('/broken.xml')</script>`, 0],
   '/empty': ['<p>Nothing here</p>', 2],
 };
 
@@ -43,6 +46,14 @@ before(async () => {
     if (req.url === '/with-key.json') return send('application/json', withKey);
     // This reply is never finished, as in a live quiz.
     if (req.url === '/events') return res.writeHead(200, { 'content-type': 'text/event-stream' }).write(`event: quiz\ndata: ${withKey}\n\n`);
+    if (req.url === '/live') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      return QUIZ.forEach((q, i) => {
+        setTimeout(() => res.write(`data: ${JSON.stringify(SAFE[i])}\n\n`), i * 3100);
+        setTimeout(() => res.write(`data: ${JSON.stringify({ right: q.right })}\n\n`), i * 3100 + 2900);
+      });
+    }
+    if (req.url === '/broken.xml') return send('text/xml', '<quiz><constructor>1</constructor><toString>2</toString></quiz>');
     if (req.url === '/safe.json') return send('application/json', JSON.stringify(SAFE));
     if (req.url === '/app.js') return send('text/javascript', `(()=>{${show}const d=${withKey};show(d)})()`);
     if (!PAGES[req.url]) return res.writeHead(404).end();

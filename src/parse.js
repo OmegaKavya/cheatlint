@@ -5,6 +5,7 @@ import { parse as parseJs } from 'acorn';
 import { readRows, readXml } from './table.js';
 
 const MAX_NESTING = 5;
+const SHORT = 500;
 
 function tryJson(text) {
   const t = text.trim();
@@ -59,16 +60,28 @@ function unpack(text) {
   return undefined;
 }
 
-/** Replaces strings that hold structured data with that data. */
+const inner = (text) => (text.length > 7 || /^\s*[[{]/.test(text) ? unpack(text) : undefined);
+
+/**
+ * Reads strings that hold structured data. A short one may be what the player reads, such as the
+ * option "[1, 3]", so it stays as it is, and the data goes beside it.
+ */
 export function expand(value, depth = 0) {
   if (depth > MAX_NESTING) return value;
+  const read = (text) => { const data = inner(text); return data === undefined ? undefined : expand(data, depth + 1); };
   if (typeof value === 'string') {
-    const inner = value.length > 7 || /^\s*[[{]/.test(value) ? unpack(value) : undefined;
-    return inner === undefined ? value : { '(decoded)': expand(inner, depth + 1) };
+    const data = read(value);
+    return data === undefined ? value : { ...(value.length <= SHORT && { '(text)': value }), '(decoded)': data };
   }
   if (Array.isArray(value)) return value.map((v) => expand(v, depth));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, expand(v, depth)]));
+    const short = (v) => typeof v === 'string' && v.length <= SHORT;
+    return Object.fromEntries(Object.entries(value).flatMap(([k, v]) => {
+      const list = Array.isArray(v) && v.length > 0 && v.every(short);
+      if (!list && !short(v)) return [[k, expand(v, depth)]];
+      const data = list ? v.map((x) => read(x) ?? null) : read(v);
+      return data === undefined || (list && data.every((x) => x === null)) ? [[k, v]] : [[k, v], [`${k} (decoded)`, data]];
+    }));
   }
   return value;
 }
@@ -145,9 +158,14 @@ export function scriptData(source) {
     if (node.type === 'ArrayExpression' || node.type === 'ObjectExpression') {
       const v = literal(node);
       if (Object.keys(v).length) add(name, v);
-      // Functions inside a literal can hold data of their own.
-      for (const child of node.elements ?? node.properties.map((p) => p.value ?? p.argument)) {
-        if (child && literal(child) === UNKNOWN) stack.push([child, undefined]);
+      // Functions inside a literal, at any depth, can hold data of their own.
+      const inside = [node];
+      while (inside.length) {
+        const part = inside.pop();
+        for (const child of part.elements ?? part.properties.map((p) => p.value ?? p.argument)) {
+          if (child?.type === 'ArrayExpression' || child?.type === 'ObjectExpression') inside.push(child);
+          else if (child && literal(child) === UNKNOWN) stack.push([child, undefined]);
+        }
       }
       continue;
     }
@@ -203,4 +221,12 @@ export function readText(text, type = '') {
   if (/csv|tab-separated/.test(type)) return readRows(body);
   const rows = lines(body);
   return rows.length ? expand(rows) : undefined;
+}
+
+/** The same, but a short text without any structure is kept as well: it can be a key such as "BADC". */
+export function readBody(text, type = '') {
+  const value = readText(text, type);
+  if (value !== null && typeof value === 'object') return value;
+  const plain = (typeof value === 'string' ? value : text).trim();
+  return value === null || /script/.test(type) || plain.length < 3 || plain.length > 5000 || !/[a-z\d]/i.test(plain) ? undefined : { '(text)': plain };
 }

@@ -1,13 +1,12 @@
 // Opens the quiz in a browser and keeps everything the page is given before anything is answered.
 import { chromium } from 'playwright-core';
+import { ownHeaders } from './headers.js';
 import { readHtml } from './html.js';
 import { readLive, readState, watchUnpacking } from './inpage.js';
-import { expand, readText } from './parse.js';
+import { expand, readBody, readText } from './parse.js';
 
 const STREAM = /event-stream|ndjson|json-?seq|stream\+json|jsonl/;
 const MAX_BYTES = 15_000_000;
-// Headers whose content the standard fixes, or that only describe the connection.
-const USUAL = /^(accept-|access-control-|age$|allow$|alt-svc$|connection$|content-|cross-origin-|date$|expires$|keep-alive$|last-modified$|nel$|origin-|permissions-policy$|pragma$|referrer-policy$|report|set-cookie$|strict-transport|trailer$|transfer-encoding$|upgrade$|vary$|www-authenticate$|x-(powered-by|frame-options|content-type-options|xss-protection|dns-prefetch|download-options|permitted|ua-compatible))/i;
 const SKIP = /^(image|font|audio|video)\/|text\/css|wasm/;
 
 const place = (url) => {
@@ -18,7 +17,7 @@ const place = (url) => {
 /**
  * Documents come back in the order they arrived, so that a value can be matched with the question
  * that was open at the time.
- * @returns {Promise<{documents: {where: string, value: any, live: boolean, time: number, acted: number}[], skipped: string[]}>}
+ * @returns {Promise<{documents: {where: string, value: any, live: boolean, asked: boolean, time: number, acted: number}[], skipped: string[]}>}
  */
 export async function collect(url, { steps = [], wait = 1000, login, reload = true, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
   const browser = await chromium.launch({ channel, headless: !headed }).catch((e) => {
@@ -36,8 +35,10 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     let clock = 0;
     let acted = Date.now();
     let watching = false;
-    // What arrives after nobody did anything was sent by the quiz of its own accord.
-    const now = (pushed) => ({ at: clock++, time: Date.now(), acted, live: pushed || watching });
+    let followed = false;
+    // What arrives after nobody did anything was sent by the quiz of its own accord. What the page
+    // holds after watching may belong to questions that have closed.
+    const now = (pushed) => ({ at: clock++, time: Date.now(), acted, live: pushed || watching || followed, asked: !(pushed || watching) });
     const add = (where, value, when = now(false)) => {
       if (value !== undefined && value !== null && typeof value === 'object') documents.push({ where, value, ...when });
     };
@@ -53,8 +54,7 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
       if (SKIP.test(type) || status === 204 || status === 304 || (status >= 300 && status < 400)) return;
       const where = `${response.request().method()} ${place(response.url())}`;
       const when = now(watched);
-      const extra = Object.fromEntries(Object.entries(response.headers()).filter(([k]) => !USUAL.test(k)).map(([k, v]) => [k, v.replace(/^(?:W\/)?"(.*)"$/s, '$1')]));
-      if (Object.keys(extra).length) add(`${where}, headers`, expand(extra), when);
+      add(`${where}, headers`, expand(ownHeaders(Object.entries(response.headers()))), when);
       // A stream is read bit by bit below, as its body may never end.
       if (STREAM.test(type)) return busy.delete(response.request());
       const ended = Promise.race([response.body(), new Promise((_, no) => { setTimeout(no, 20_000, new Error('the reply never ended')).unref(); })]);
@@ -63,8 +63,8 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
         const text = bytes.toString('utf8');
         bodies.add(text);
         if (type.includes('html')) return readHtml(where, text).forEach((d) => add(d.where, d.value, when));
-        return add(where, readText(text, type), when);
-      }, (e) => skipped.push(`${where} (${e.message.split('\n')[0]})`)).finally(() => reading.delete(job));
+        return add(where, readBody(text, type), when);
+      }).catch((e) => skipped.push(`${where} (${e.message.split('\n')[0]})`)).finally(() => reading.delete(job));
       reading.add(job);
     });
     let page;
@@ -75,7 +75,8 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
       opened.on('close', () => { page = context.pages().at(-1) ?? page; });
       opened.on('websocket', (ws) => ws.on('framereceived', ({ payload }) => {
         const text = typeof payload === 'string' ? payload : payload.toString('utf8');
-        const value = readText(text);
+        let value;
+        try { value = typeof payload === 'string' ? readBody(text) : readText(text); } catch (e) { return void skipped.push(`WebSocket ${place(ws.url())} (${e.message.split('\n')[0]})`); }
         bodies.add(text.replace(/^[\d-]+(?=[[{])/, ''));
         if (typeof payload === 'string' || (value && !text.includes('\ufffd'))) add(`WebSocket ${place(ws.url())}`, value, now(true));
         else skipped.push(`WebSocket ${place(ws.url())} (binary message)`);
@@ -94,9 +95,10 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
         for (const line of lines) {
           if (/^event:/.test(line)) stream.event = line.slice(6).trim();
           if (!line) stream.event = undefined;
-          const value = readText(line);
+          let value;
+          try { value = readText(line); } catch (e) { skipped.push(`${stream.where} (${e.message.split('\n')[0]})`); }
           bodies.add(line.replace(/^data:\s*/, ''));
-          if (value !== null && typeof value === 'object') add(stream.where, { [stream.event ?? 'message']: Array.isArray(value) && value.length === 1 ? value[0] : value }, now(true));
+          if (value && typeof value === 'object') add(stream.where, { [stream.event ?? 'message']: Array.isArray(value) && value.length === 1 ? value[0] : value }, now(true));
         }
       };
       network.on('Network.requestWillBeSent', ({ requestId, request }) => streams.set(requestId, { where: `${request.method} ${place(request.url)}`, text: '', decoder: new TextDecoder() }));
@@ -176,6 +178,7 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
         await readStores();
         // A live quiz sends its questions one by one, when its host does.
         watching = true;
+        followed = true;
         await page.waitForTimeout(watch);
         await readPage(' after watching');
         continue;

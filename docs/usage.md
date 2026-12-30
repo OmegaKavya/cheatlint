@@ -38,7 +38,7 @@ Some live quizzes send the answer to a player who reloads and comes back. To tes
 
 ## Without a browser
 
-Give it a saved reply (JSON, HTML, JavaScript, XML or CSV), a HAR recording, or pipe one in. This also works for phone
+Give it a saved reply (JSON, HTML, JavaScript, XML or CSV), a HAR recording from your browser's network tab, or pipe one in. This also works for phone
 apps and plain APIs.
 
 ```
@@ -53,12 +53,19 @@ import { findLeaks } from 'cheatlint';
 assert.deepEqual(findLeaks(await response.json(), answers), []);
 ```
 
-It throws when none of the questions are in the reply, so a test that looked at an error page does not pass.
+It throws when none of the questions are in the reply, so a test that looked at an error page does not pass. With only one
+or two questions, it still returns a field that is named like a key and points at the right answer.
 
 ## In GitHub Actions
 
-Add cheatlint to your dev dependencies first, and change the start command and address to yours. A leak fails the build:
-the exit status is 0 when nothing was found, 1 for a leak and 2 when it could not check.
+Add cheatlint to your project first, and change the start command and address below to yours:
+
+```
+npm install -D github:OmegaKavya/cheatlint
+```
+
+The build fails on a leak (exit status 1), and also when the check could not be done or was not sure (2). Status 0 means
+that nothing was found.
 
 ```yaml
 on: [pull_request]
@@ -72,5 +79,5 @@ jobs:
       - run: npm ci
       - run: npm start &
       - run: curl -sf --retry 30 --retry-delay 1 --retry-connrefused http://localhost:3000 > /dev/null
-      - run: npx cheatlint http://localhost:3000/quiz --click "Start quiz" --answers answers.json
+      - run: npx --no-install cheatlint http://localhost:3000/quiz --click "Start quiz" --answers answers.json
 ```

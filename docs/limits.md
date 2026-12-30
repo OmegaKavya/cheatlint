@@ -17,6 +17,7 @@ If one of these is in your quiz and it was missed, that is a bug. Please open an
 
 - answers behind real encryption, or a formula you made up yourself
 - answers in binary messages
+- what a HAR recording leaves out, such as when each message of an event stream came
 - answers that come only after the first question is submitted
 - leaks that need a second player
 - questions shown only as pictures, or only on a shared screen

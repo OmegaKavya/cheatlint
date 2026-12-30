@@ -1,42 +1,74 @@
 // Reads what an app received without opening a browser: a saved reply, a page, a script, or a
 // recording (HAR) from the network tab of a browser or from a phone's proxy.
+import { ownHeaders } from './headers.js';
 import { readHtml } from './html.js';
-import { expand, readText } from './parse.js';
+import { expand, readBody, scriptData } from './parse.js';
+import { readRows } from './table.js';
 
 const BINARY = /^(image|font|audio|video)\/|text\/css|wasm/;
 
 /** One reply as documents. `type` is a content type, or empty when it is not known. */
 export function readReply(where, text, type = '') {
   if (/html/.test(type) || (!type && /^\s*<(!doctype|html|[a-z][^>]*>)/i.test(text))) return readHtml(where, text);
-  const value = readText(text, type);
-  return value !== null && typeof value === 'object' ? [{ where, value }] : [];
+  const value = readBody(text, type);
+  return value ? [{ where, value }] : [];
 }
 
 function readRecording(har) {
+  const { entries } = har.log;
+  const skipped = [];
   // Browsers write the time of a message in seconds, and of a page as a date.
   const ms = (time) => (time > 1e11 ? time : time * 1000);
-  const opened = har.log.entries.filter((e) => /html/.test(e.response?.content?.mimeType)).map((e) => Date.parse(e.startedDateTime));
-  const pushed = ({ time }) => (time > 0 ? { live: true, time: ms(time), acted: Math.max(-Infinity, ...opened.filter((t) => t <= ms(time))) } : {});
-  return har.log.entries.flatMap(({ request, response, _webSocketMessages: messages = [] }) => {
+  const type = (e) => e.response?.content?.mimeType ?? '';
+  const opened = entries.filter((e) => /html/.test(type(e))).map((e) => Date.parse(e.startedDateTime));
+  const pushed = (time) => (time > 0 ? { live: true, time, acted: Math.max(-Infinity, ...opened.filter((t) => t <= time)) } : {});
+  // A page that asks for the same thing again and again follows a live quiz. Long numbers are times.
+  const what = ({ method, url, postData }) => `${method} ${url} ${postData?.text ?? ''}`.replace(/\d{10,}/g, '#');
+  const asked = new Map();
+  for (const { request } of entries) asked.set(what(request), (asked.get(what(request)) ?? 0) + 1);
+  const documents = entries.flatMap((entry) => {
+    const { request, response = {}, _webSocketMessages: messages = [] } = entry;
     const { pathname, search } = new URL(request.url);
-    const { text = '', encoding, mimeType = '' } = response.content ?? {};
-    const body = encoding === 'base64' ? Buffer.from(text, 'base64').toString('utf8') : text;
+    const where = `${request.method} ${pathname}${search}`;
+    const { text, encoding, size = 0 } = response.content ?? {};
     const cookies = Object.fromEntries((response.cookies ?? []).map((c) => [c.name, c.value]));
-    return [
-      ...(text && !BINARY.test(mimeType) ? readReply(`${request.method} ${pathname}${search}`, body, mimeType) : []),
-      ...(Object.keys(cookies).length ? [{ where: 'cookies', value: expand(cookies) }] : []),
-      ...messages.filter((m) => m.type === 'receive').flatMap((m) => readReply(`WebSocket ${pathname}`, m.data, 'text').map((d) => ({ ...d, ...pushed(m) }))),
-    ];
+    const at = Date.parse(entry.startedDateTime) + (entry.time > 0 ? entry.time : 0);
+    const when = asked.get(what(request)) > 1 && !/html/.test(type(entry)) ? pushed(at) : at > 0 ? { time: at } : {};
+    const headers = ownHeaders((response.headers ?? []).map((h) => [h.name, String(h.value)]));
+    const out = headers ? [{ where: `${where}, headers`, value: expand(headers), ...when }] : [];
+    if (/event-stream/.test(type(entry)) && text) {
+      // Only the order of the messages is known, so each is taken to come long after the one before.
+      skipped.push(`${where} for the time of each message, which a recording leaves out`);
+      out.push(...text.split(/(?:\r?\n){2,}/).filter((t) => t.trim()).flatMap((t, i) => readReply(where, t, type(entry)).map((d) => ({ ...d, live: true, time: at + i * 1e9, acted: -Infinity }))));
+    }
+    else if (!text && size > 0 && !BINARY.test(type(entry))) skipped.push(`${where} (its content is not in the recording)`);
+    else if (text && !BINARY.test(type(entry))) {
+      const body = encoding === 'base64' ? Buffer.from(text, 'base64').toString('utf8') : text;
+      out.push(...readReply(where, body, type(entry)).map((d) => ({ ...d, ...when })));
+    }
+    if (Object.keys(cookies).length) out.push({ where: 'cookies', value: expand(cookies), ...when });
+    out.push(...messages.filter((m) => m.type === 'receive').flatMap((m) => readReply(`WebSocket ${pathname}`, m.data, 'text').map((d) => ({ ...d, ...pushed(ms(m.time)) }))));
+    return out;
   });
+  return { documents, skipped };
 }
 
-/** Documents from the text of a file. */
+const TYPES = [[/\.[cm]?[jt]sx?$/i, 'javascript'], [/\.html?$/i, 'html'], [/\.xml$/i, 'xml'], [/\.[ct]sv$/i, 'csv'], [/\.json$/i, 'json']];
+
+/** What the text of a file holds, as { documents, skipped }. Without a known ending, its content tells what it is. */
 export function readSaved(name, text) {
-  if (/\.har$/i.test(name)) {
-    let har;
-    try { har = JSON.parse(text); } catch { /* told below */ }
-    if (!Array.isArray(har?.log?.entries)) throw new Error(`${name} is not a HAR recording`);
-    return readRecording(har);
+  let whole;
+  try { whole = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { /* not JSON */ }
+  if (Array.isArray(whole?.log?.entries)) return readRecording(whole);
+  if (/\.har$/i.test(name)) throw new Error(`${name} is not a HAR recording`);
+  const ending = TYPES.find(([e]) => e.test(name))?.[1] ?? '';
+  const type = ending === 'json' && whole === undefined ? '' : ending;
+  let documents = readReply(name, text, type);
+  if (!type && (!documents.length || Object.keys(documents[0].value).join() === '(text)')) {
+    // A script may have commas in its first line, and a table of quoted texts may pass for a script.
+    const code = /[=({]/.test(text.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/gs, ''));
+    const value = (code ? scriptData(text) : undefined) ?? readRows(text) ?? scriptData(text);
+    if (value) documents = [{ where: name, value: expand(value) }];
   }
-  return readReply(name, text, /\.[cm]?[jt]sx?$/i.test(name) ? 'javascript' : /\.html?$/i.test(name) ? 'html' : /\.xml$/i.test(name) ? 'xml' : /\.[ct]sv$/i.test(name) ? 'csv' : '');
+  return { documents, skipped: [] };
 }

@@ -35,7 +35,7 @@ export function readLive() {
     }
     const own = el.shadowRoot ?? el;
     const text = el.localName === 'html' || el.localName === 'body' ? '' : own.textContent.replace(/\s+/g, ' ').trim();
-    if (text && text.length < 2000) out['#text'] = text;
+    if (text && (text.length < 2000 || !own.children.length)) out['#text'] = text;
     if (kids.length) out[el.localName] = kids;
     return out;
   };

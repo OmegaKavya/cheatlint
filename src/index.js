@@ -1,4 +1,5 @@
-import { detect } from './detect.js';
+import { detect, unsure } from './detect.js';
+import { expand } from './parse.js';
 import { readReply } from './received.js';
 
 export { detect, readAnswers } from './detect.js';
@@ -16,9 +17,11 @@ export const collect = async (...args) => (await import('./collect.js')).collect
  * @returns {object[]} empty when nothing does
  */
 export function findLeaks(reply, answers) {
-  const documents = typeof reply === 'string' ? readReply('the reply', reply) : [{ where: 'the reply', value: JSON.parse(JSON.stringify(reply)) }];
+  const documents = typeof reply === 'string' ? readReply('the reply', reply) : [{ where: 'the reply', value: expand(JSON.parse(JSON.stringify(reply))) }];
   const { findings, shown } = detect(documents, answers);
   // A test that looked at the wrong reply must not pass.
   if (!shown) throw new Error('none of the questions are in this reply');
-  return findings.filter((f) => f.level === 'leak' || f.level === 'mismatch');
+  // One question proves little, but a field called "correct" that points at its answer should not pass.
+  const small = unsure({ findings, shown });
+  return findings.filter((f) => f.level === 'leak' || f.level === 'mismatch' || small.includes(f));
 }

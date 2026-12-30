@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { detect, readAnswers } from './detect.js';
+import { detect, readAnswers, unsure } from './detect.js';
 import { readSaved } from './received.js';
 import { scan } from './scan.js';
 
@@ -13,7 +13,7 @@ Opens your quiz in Chrome, answers nothing, and checks whether what the page
 received gives the right answers away. Give several addresses when each question
 has its own page.
 
-Without a browser, it checks a saved reply (JSON, HTML or JavaScript), or a HAR
+Without a browser, it checks a saved reply (JSON, HTML, JavaScript, XML or CSV), or a HAR
 recording from the network tab of a browser or from a phone's proxy. Record it
 without answering anything.
 
@@ -35,7 +35,7 @@ without answering anything.
   --headed           show the browser window
   --json             print the result as JSON
 
-Exit status: 0 nothing found, 1 the answers leak, 2 could not check.`;
+Exit status: 0 nothing found, 1 the answers leak, 2 could not check or not sure.`;
 
 // Text from the page is printed, so control characters are spelled out.
 const plain = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -90,8 +90,9 @@ async function main() {
   for (const from of positionals) {
     if (from === '-' || (existsSync(from) && statSync(from).isFile())) {
       const got = from === '-' ? readSaved('standard input', readFileSync(0, 'utf8')) : readSaved(from, readFileSync(from, 'utf8'));
-      if (!got.length) skipped.push(`${from === '-' ? 'standard input' : from} (no data in it)`);
-      documents.push(...got);
+      if (!got.documents.length) skipped.push(`${from === '-' ? 'standard input' : from} (no data in it)`);
+      documents.push(...got.documents);
+      skipped.push(...got.skipped);
       continue;
     }
     // Loaded only when needed, so that files can be checked where no browser is installed.
@@ -109,7 +110,9 @@ async function main() {
   // What leaks at once needs no second mention for being sent again later.
   const later = result.findings.filter((f) => f.level === 'later' && !leaks.some((l) => plainField(l) === plainField(f)));
   const clashes = result.findings.filter((f) => f.level === 'mismatch');
-  const status = leaks.length ? 1 : result.shown === 0 || clashes.length ? 2 : 0;
+  // Named like a key and pointing at the answer, but in too few questions to rule out luck.
+  const small = unsure(result);
+  const status = leaks.length ? 1 : result.shown === 0 || clashes.length || small.length ? 2 : 0;
   if (values.json) return console.log(JSON.stringify({ status, ...result }, null, 2)), status;
 
   const list = (items, limit) => {
@@ -129,6 +132,8 @@ async function main() {
   } else if (clashes.length) {
     console.log('NOT CHECKED: the page holds a key that disagrees with your answers file. One of the two is wrong.\n');
     list(clashes, 4);
+  } else if (small.length) {
+    console.log(`NOT SURE: something named like an answer key fits, but ${small[0].seen} question${small[0].seen > 1 ? 's are' : ' is'} too few to tell. Add more questions.`);
   } else {
     console.log(`No leak found in ${result.shown} of ${result.total} questions.`);
   }
@@ -141,12 +146,18 @@ async function main() {
     list(suspects, 4);
   }
   const gaps = [];
+  if (result.choices) gaps.push(`${result.choices} question${result.choices > 1 ? 's' : ''} without "options" in your answers file seem${result.choices > 1 ? '' : 's'} to show choices. Add them for a proper check`);
   if (result.shown && result.shown < result.total) gaps.push(`${result.total - result.shown} of ${result.total} questions never appeared, so nothing is known about them`);
   if (!leaks.length && result.shown && result.needed) gaps.push(`only ${result.shown} question${result.shown > 1 ? 's were' : ' was'} seen, too few to notice a key under a plain name such as "x": this quiz needs about ${result.needed}`);
   for (const f of leaks.length ? [] : [...new Map(result.unread.map((u) => [plainField(u), u])).values()].slice(0, 3)) gaps.push(`${plain(f.field)} in ${plain(f.where)} looks like a hash, and is different for every question. If it is made from the answer without a secret, it can be worked out`);
   for (const s of new Set(skipped)) gaps.push(`could not read ${plain(s)}`);
   if (gaps.length) console.log(`\nWhat this run could not check:\n${gaps.map((g) => `  - ${g}`).join('\n')}`);
   return status;
+}
+
+// A crash must never look like a leak.
+for (const event of ['uncaughtException', 'unhandledRejection']) {
+  process.on(event, (e) => { console.error(`cheatlint: ${plain(e?.message ?? e)}`); process.exit(2); });
 }
 
 main().then((status) => { process.exitCode = status; }, (e) => {

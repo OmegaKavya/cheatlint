@@ -20,7 +20,8 @@ function readTree(source) {
       } else kids.push(walk(n));
     }
     const text = el.tagName === 'html' || el.tagName === 'body' ? '' : textOf(el.content ?? el).replace(/\s+/g, ' ').trim();
-    if (text && text.length < 2000) out['#text'] = text;
+    // A long text that only repeats the elements inside it is left out.
+    if (text && (text.length < 2000 || !kids.some((k) => !k['#comment']))) out['#text'] = text;
     if (kids.length) out[el.tagName] = kids;
     return out;
   };

@@ -13,7 +13,11 @@ catches this for a long time, but it always stayed on my list of things to build
 
 ## Try it
 
-You need Node 20 or later and Google Chrome. In this folder, run `npm install` and `npm link` once.
+You need Node 20 or later and Google Chrome. Install it once:
+
+```
+npm install -g github:OmegaKavya/cheatlint
+```
 
 Write down a few of your questions and their answers in `answers.json`:
 

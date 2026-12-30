@@ -1,5 +1,6 @@
 // Reads one value as a pointer to one of a question's options, in every way it can be written.
 import * as crypto from 'node:crypto';
+import { createContext, Script } from 'node:vm';
 import { findWords, norm } from './text.js';
 
 const HEX = { 32: 'md5', 40: 'sha1', 64: 'sha256', 96: 'sha384', 128: 'sha512' };
@@ -19,6 +20,26 @@ export const isBranch = (v) => v !== null && typeof v === 'object';
 export const isIndex = (k) => typeof k === 'number';
 export const entries = (v) => (Array.isArray(v) ? v.map((x, i) => [i, x]) : Object.entries(v));
 export const pattern = (path) => path.map((k) => (isIndex(k) ? '*' : k)).join('\u0000');
+
+// A pattern from the page can take for ever to try, so it runs with a time limit.
+const sandbox = createContext({});
+const TRY = new Script('texts.map((t) => new RegExp(body, flags).test(t)).join()');
+const tried = new Map();
+/** For each text, whether the pattern accepts all of it, or undefined when it is no pattern or takes too long. */
+function accepts(body, flags, texts) {
+  const id = JSON.stringify([body, flags, texts]);
+  if (!tried.has(id)) {
+    let out;
+    try {
+      new RegExp(body, flags);
+      Object.assign(sandbox, { body, flags, texts: undefined });
+      new Script(`texts = JSON.parse(${JSON.stringify(JSON.stringify(texts))})`).runInContext(sandbox);
+      out = TRY.runInContext(sandbox, { timeout: 100 }).split(',').map((x) => x === 'true');
+    } catch { /* told by undefined */ }
+    tried.set(id, out);
+  }
+  return tried.get(id);
+}
 
 const CRC = Array.from({ length: 256 }, (_, n) => { let x = n; for (let i = 0; i < 8; i++) x = x & 1 ? (x >>> 1) ^ 0xedb88320 : x >>> 1; return x; });
 /** Hashes of 32 bits that are often written by hand. */
@@ -158,7 +179,7 @@ export function pointer(q, options, hashing) {
     const out = new Map();
     if (byText.has(text)) out.set('the right answer', byText.get(text));
     if (!q.options) return out;
-    const label = text.length < 16 && text.match(LABEL);
+    const label = text.length < 16 && text.toLowerCase().match(LABEL);
     if (label) place(out, label[1]);
     if (/^\d{1,3}$/.test(text) && Number.isInteger(Math.log2(+text)) && +text < 2 ** items.length && items.length > 2) out.set('the bit of the right option', Math.log2(+text));
     if (pair) {
@@ -172,15 +193,9 @@ export function pointer(q, options, hashing) {
   const rule = (text) => {
     // A form can check typed answers with a pattern, which then spells them out.
     if (q.options || text.length > 300 || !/[\\^$.*+?|[(]/.test(text)) return false;
-    // A repeat inside a repeat can take for ever to try.
-    if (/[+*}][^()]*\)[+*{]/.test(text)) return false;
-    try {
-      const [, body, flags] = text.match(/^\/(.+)\/([a-z]*)$/s) ?? [, text, 'iu'];
-      const accepts = new RegExp(`^(?:${body})$`, flags.replace(/[gy]/g, ''));
-      return accepts.test(q.rawAnswer.trim()) && !['x', '7', 'some words', '-1.5', ...q.others].some((t) => accepts.test(t));
-    } catch {
-      return false;
-    }
+    const [, body, flags] = text.match(/^\/(.+)\/([a-z]*)$/s) ?? [, text, 'iu'];
+    const [right, ...others] = accepts(`^(?:${body})$`, flags.replace(/[gy]/g, ''), [q.rawAnswer.trim(), 'x', '7', 'some words', '-1.5', ...q.others, ...(q.choices ?? [])]) ?? [];
+    return right === true && !others.includes(true);
   };
 
   // What could stand for each option inside a hash: [what it is, [text for option 0, option 1, ...]].
@@ -267,18 +282,21 @@ export function pointer(q, options, hashing) {
   /** What a sentence says: the one option it names, by text or by letter. */
   const sentence = (text) => {
     const ways = new Map();
-    const named = items.map((x, i) => [x.option, i]).filter(([o]) => text.length > o.length && findWords(text, o) !== -1);
+    const inside = ([o]) => text.length > o.length && findWords(text, o) !== -1;
+    // For a typed answer, a text that holds its choices or most other answers is a list to choose from.
+    if (q.choices?.some((o) => inside([o])) || (!q.options && q.others.filter((o) => inside([norm(o)])).length > q.others.length / 2)) return ways;
+    const named = items.map((x, i) => [x.option, i]).filter(inside);
     // "New York" also names "York": only the longest match counts.
     const own = named.filter(([o]) => !named.some(([other]) => other !== o && other.includes(o)));
     if (own.length === 1) ways.set('text that names only the right answer', own[0][1]);
     if (q.options && text.includes(' ')) {
-      const marks = new Set([...text.matchAll(NAMES_ONE)].map((m) => m[1]));
+      const marks = new Set([...text.toLowerCase().matchAll(NAMES_ONE)].map((m) => m[1]));
       if (marks.size === 1) place(ways, [...marks][0], ', in a sentence');
     }
     return ways;
   };
   const one = (value, where) => {
-    const text = norm(value);
+    const text = norm(value, q.cased);
     if (!text) return new Map();
     const ways = simple(text);
     if (isCode(value) && byText.has(String.fromCodePoint(value))) ways.set('the right answer (character codes)', byText.get(String.fromCodePoint(value)));
@@ -291,7 +309,7 @@ export function pointer(q, options, hashing) {
     if (trimmed.length <= Math.max(MAX_ENCODED, longest * 6 + 24)) {
       // "6" reversed is still "6": it counts, or short answers would hide the pattern.
       for (const [name, plain, exact] of decoded(trimmed)) {
-        const inner = norm(plain);
+        const inner = norm(plain, q.cased);
         for (const [way, i] of simple(inner)) if (way === 'the right answer' || exact) ways.set(`${way} (${name})`, i);
         if (rule(plain)) ways.set(`a pattern that accepts only the right answer (${name})`, 0);
         if (inner.includes(' ') && !byText.has(inner)) for (const [way, i] of sentence(inner)) ways.set(`${way} (${name})`, i);
