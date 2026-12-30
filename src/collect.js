@@ -59,7 +59,10 @@ const place = (url) => {
  * @returns {Promise<{documents: {where: string, value: any, live: boolean, time: number, acted: number}[], skipped: string[]}>}
  */
 export async function collect(url, { steps = [], wait = 1000, watch = 0, login, reload = true, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
-  const browser = await chromium.launch({ channel, headless: !headed });
+  const browser = await chromium.launch({ channel, headless: !headed }).catch((e) => {
+    if (!/is not found at|Executable doesn't exist/.test(e.message)) throw e;
+    throw new Error(`could not find the browser "${channel}". Install Google Chrome, or choose another with --browser (chrome, msedge or chromium; chromium needs: npx playwright install chromium)`);
+  });
   try {
     const context = await browser.newContext({ storageState: login });
     const documents = [];

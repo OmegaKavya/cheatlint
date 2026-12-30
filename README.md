@@ -78,6 +78,24 @@ It also reads HAR recordings, which browsers and phone proxies can export. Recor
 
 It throws when none of the questions are in the reply, so a test that looked at an error page does not pass.
 
+### On every code change
+
+With cheatlint among your dev dependencies, this GitHub Actions workflow stops a change that leaks the key. Change the
+start command and address to yours. GitHub's Ubuntu machines already have Chrome.
+
+    on: [pull_request]
+    jobs:
+      cheatlint:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v6
+          - uses: actions/setup-node@v7
+            with: { node-version: 24 }
+          - run: npm ci
+          - run: npm start &
+          - run: curl -sf --retry 30 --retry-delay 1 --retry-connrefused http://localhost:3000 > /dev/null
+          - run: npx cheatlint http://localhost:3000/quiz --click "Start quiz" --answers answers.json
+
 ## How it decides
 
 The right answer is always on the page, as one of the options, so searching for its text proves nothing. cheatlint opens
