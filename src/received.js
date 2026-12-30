@@ -69,11 +69,13 @@ export function readSaved(name, text) {
   if (/\.har$/i.test(name)) throw new Error(`${name} is not a HAR recording`);
   const ending = TYPES.find(([e]) => e.test(name))?.[1] ?? '';
   const type = ending === 'json' && whole === undefined ? '' : ending;
+  // A script may have commas in its first line or a question on each, and a table
+  // of quoted texts may pass for a script.
+  const code = !type && whole === undefined && /[=({]/.test(text.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/gs, '')) ? scriptData(text) : undefined;
+  if (code && !/^\s*</.test(text)) return { documents: [{ where: name, value: expand(code) }], skipped: [] };
   let documents = readReply(name, text, type);
   if (!type && (!documents.length || Object.keys(documents[0].value).join() === '(text)')) {
-    // A script may have commas in its first line, and a table of quoted texts may pass for a script.
-    const code = /[=({]/.test(text.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/gs, ''));
-    const value = (code ? scriptData(text) : undefined) ?? readRows(text) ?? scriptData(text);
+    const value = readRows(text) ?? scriptData(text);
     if (value) documents = [{ where: name, value: expand(value) }];
   }
   return { documents, skipped: [] };

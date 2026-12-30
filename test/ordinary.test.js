@@ -108,3 +108,15 @@ test('one address asked for different things is not a live quiz, and a stream is
   assert.equal(stream(QUIZ.map((q, i) => ({ ...SAFE[i], correct: q.right }))), 'leak');
   assert.equal(stream(QUIZ.flatMap((q, i) => [SAFE[i], { ...SAFE[i], correct: q.right }])), 'later');
 });
+
+test('a script with one question on each line is read whole', () => {
+  const script = `const questions = [\n${QUIZ.map((q, i) => `  ${JSON.stringify({ ...SAFE[i], k: q.right })}`).join(',\n')}\n];\nstart(questions);`;
+  for (const documents of [readReply('GET /', `<!doctype html><script>${script}</script>`, 'text/html'), readSaved('standard input', script).documents, readSaved('quiz.js', script).documents]) {
+    const { shown, findings } = detect(documents, ANSWERS);
+    assert.deepEqual([shown, findings[0]?.level], [QUIZ.length, 'leak']);
+  }
+  const rows = QUIZ.map((q, i) => JSON.stringify({ ...SAFE[i], k: q.right })).join('\n');
+  for (const script of [`/*\n${rows}\n*/\nconst questions = ${JSON.stringify(SAFE)};`, `const text = \`\n${rows}\n\`;`, `[${QUIZ.map((q, i) => `{question: ${JSON.stringify(q.question)}, options: ${JSON.stringify(SAFE[i].options)}, k: ${q.right}}`).join(',\n')}]`]) {
+    assert.equal(detect(readSaved('standard input', script).documents, ANSWERS).findings[0]?.level, 'leak', script.slice(0, 20));
+  }
+});

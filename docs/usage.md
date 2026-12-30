@@ -47,6 +47,8 @@ curl -s http://localhost:3000/api/quiz/4 | cheatlint - --answers answers.json
 
 ## In your own tests
 
+Add it to your project with `npm install -D github:OmegaKavya/cheatlint`, then:
+
 ```js
 import { findLeaks } from 'cheatlint';
 
@@ -58,14 +60,7 @@ or two questions, it still returns a field that is named like a key and points a
 
 ## In GitHub Actions
 
-Add cheatlint to your project first, and change the start command and address below to yours:
-
-```
-npm install -D github:OmegaKavya/cheatlint
-```
-
-The build fails on a leak (exit status 1), and also when the check could not be done or was not sure (2). Status 0 means
-that nothing was found.
+Change the start command, address and button to yours:
 
 ```yaml
 on: [pull_request]
@@ -73,11 +68,20 @@ jobs:
   cheatlint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: npm ci
       - run: npm start &
-      - run: curl -sf --retry 30 --retry-delay 1 --retry-connrefused http://localhost:3000 > /dev/null
-      - run: npx --no-install cheatlint http://localhost:3000/quiz --click "Start quiz" --answers answers.json
+      - uses: OmegaKavya/cheatlint@v0.1.0
+        with:
+          quiz: http://localhost:3000/quiz
+          answers: answers.json
+          steps: |
+            click Start quiz
 ```
+
+It waits up to a minute for your quiz to start, and needs Chrome, which GitHub's own runners have. Each line under `steps` is one thing to do before the questions appear:
+`click Start quiz`, `type Your name=Sam`, `reload` or `watch 60`.
+
+The build fails on a leak (exit status 1), and also when the check could not be done or was not sure (2).

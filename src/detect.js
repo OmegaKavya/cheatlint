@@ -255,7 +255,8 @@ function linesUp(docs, group, total, pushed) {
   });
   for (const list of seen.values()) {
     if (list.length === rows.length && !list.includes(undefined) && new Set(list).size === rows.length
-      && list.every((v) => v.length < 80)) ids.push(list);
+      // The answers are no ids: looking them up would only find the options again.
+      && list.every((v) => v.length < 80) && !rows.every((r, i) => norm(list[i], r.q.cased) === r.q.answer)) ids.push(list);
   }
 
   if (rows.length > 1 && rows.every((r) => r.doc?.headers) && new Set(rows.map((r) => r.doc)).size === rows.length) {
