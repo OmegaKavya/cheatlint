@@ -5,10 +5,22 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "bin": { "cheatlint": "src/cli.js" },
+  "bin": {
+    "cheatlint": "src/cli.js"
+  },
   "exports": "./src/index.js",
-  "files": ["src"],
-  "engines": { "node": ">=20" },
-  "scripts": { "test": "node --test test/" },
-  "dependencies": { "acorn": "^8.19.2", "playwright-core": "^1.66.1" }
+  "files": [
+    "src"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "acorn": "^8.19.2",
+    "parse5": "^8.1.1",
+    "playwright-core": "^1.66.1"
+  }
 }

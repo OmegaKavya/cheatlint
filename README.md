@@ -41,7 +41,7 @@ middle of a live quiz, put `--reload` among the steps, once per question:
 
 If your quiz shows the right answer when time runs out, that is not a leak: stop before it happens.
 
-    LEAK: the right answers reached the browser before anything was submitted.
+    LEAK: the right answers were sent before anything was submitted.
 
       GET /api/quiz-data/os
         quiz.questions[*].answer
@@ -51,6 +51,22 @@ If your quiz shows the right answer when time runs out, that is not a leak: stop
         the right answer (8 of 8 questions)
 
 The exit status is 0 when nothing was found, 1 for a leak and 2 when it could not check, so it can fail a build.
+
+### Without a browser
+
+Give it a saved reply (JSON, HTML or JavaScript) or pipe one in. This also covers phone apps and plain APIs.
+
+    curl -s http://localhost:3000/api/quiz/4 | cheatlint - --answers answers.json
+
+It also reads HAR recordings, which browsers and phone proxies can export. Record the quiz without answering anything.
+
+### In your own tests
+
+    import { findLeaks } from 'cheatlint';
+
+    assert.deepEqual(findLeaks(await response.json(), answers), []);
+
+It throws when none of the questions are in the reply, so a test that looked at an error page does not pass.
 
 ## How it decides
 

@@ -1,36 +1,30 @@
 // Opens the quiz in a browser and keeps everything the page is given before anything is answered.
 import { chromium } from 'playwright-core';
-import { expand, readText, scriptData } from './parse.js';
+import { readHtml } from './html.js';
+import { expand, readText } from './parse.js';
 
 const MAX_BYTES = 15_000_000;
 const SKIP = /^(image|font|audio|video)\/|text\/css|wasm/;
 
-/** Runs in the page: an HTML document as nested plain objects, scripts kept apart. */
-function readHtml(source) {
-  const doc = source === null ? document : new DOMParser().parseFromString(source, 'text/html');
-  const scripts = [];
+/** Runs in the page: the live document as nested plain objects, without its scripts. */
+function readLive() {
   const walk = (el) => {
     const out = {};
     for (const a of el.attributes) out[`@${a.name}`] = a.value;
     // The live state, which the attributes do not show.
-    if (source === null && 'checked' in el && el.checked) out['@checked'] = 'checked';
+    if ('checked' in el && el.checked) out['@checked'] = 'checked';
     const kids = [];
     for (const n of el.childNodes) {
       if (n.nodeType === 8 && n.data.trim()) kids.push({ '#comment': n.data });
-      if (n.nodeType !== 1) continue;
-      if (n.localName === 'script') {
-        scripts.push({ type: n.type, id: n.id, text: n.src ? '' : n.textContent });
-        continue;
-      }
-      if (n.localName === 'style') continue;
-      kids.push(walk(n.localName === 'template' ? Object.assign(n.content.cloneNode(true), { attributes: n.attributes }) : n));
+      if (n.nodeType !== 1 || n.localName === 'script' || n.localName === 'style') continue;
+      kids.push(walk(n));
     }
     const text = el.localName === 'html' || el.localName === 'body' ? '' : el.textContent.replace(/\s+/g, ' ').trim();
     if (text && text.length < 2000) out['#text'] = text;
-    if (kids.length) out[el.localName || 'fragment'] = kids;
+    if (kids.length) out[el.localName] = kids;
     return out;
   };
-  return { tree: walk(doc.documentElement), scripts };
+  return walk(document.documentElement);
 }
 
 /** Runs in the page: storage, and the global variables the page's own scripts made. */
@@ -70,7 +64,6 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     const context = await browser.newContext({ storageState: login });
     const documents = [];
     const skipped = [];
-    const html = [];
     const reading = new Set();
     let clock = 0;
     const add = (where, value, at = clock++) => {
@@ -85,7 +78,7 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
       const job = response.body().then((bytes) => {
         if (bytes.length > MAX_BYTES) return skipped.push(`${where} (larger than 15 MB)`);
         const text = bytes.toString('utf8');
-        if (type.includes('html')) return html.push([where, text, at]);
+        if (type.includes('html')) return readHtml(where, text).forEach((d) => add(d.where, d.value, at));
         return add(where, readText(text, type), at);
       }, (e) => skipped.push(`${where} (${e.message.split('\n')[0]})`)).finally(() => reading.delete(job));
       reading.add(job);
@@ -110,9 +103,7 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     if (response && !response.ok()) throw new Error(`${url} answered with status ${response.status()}`);
     await settle();
     const readPage = async (label) => {
-      const { tree, scripts } = await page.evaluate(readHtml, null);
-      add(`the page${label}`, expand(tree));
-      return scripts;
+      add(`the page${label}`, expand(await page.evaluate(readLive)));
     };
     await readPage('');
     const again = async () => {
@@ -145,15 +136,6 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     if (reload && !steps.some((s) => s.reload)) await again();
 
     await Promise.allSettled([...reading]);
-    for (const [where, text, at] of html) {
-      const { tree, scripts } = await page.evaluate(readHtml, text);
-      add(where, expand(tree), at);
-      for (const s of scripts) {
-        if (!s.text.trim()) continue;
-        const json = readText(s.text);
-        add(`${where}, inline script${s.id ? ` #${s.id}` : ''}`, json ?? expand(scriptData(s.text) ?? null), at);
-      }
-    }
     const state = await page.evaluate(readState);
     for (const [name, value] of Object.entries(state)) {
       if (Object.keys(value).length) add(name === 'globals' ? 'global variables' : name, expand(value));

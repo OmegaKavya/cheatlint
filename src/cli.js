@@ -1,14 +1,20 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { collect } from './collect.js';
 import { detect, readAnswers } from './detect.js';
+import { readSaved } from './received.js';
 
 const HELP = `Usage: cheatlint <address of your quiz>... --answers <file>
+       cheatlint <saved file>... --answers <file>
+       curl ... | cheatlint - --answers <file>
 
 Opens your quiz in Chrome, answers nothing, and checks whether what the page
 received gives the right answers away. Give several addresses when each question
 has its own page.
+
+Without a browser, it checks a saved reply (JSON, HTML or JavaScript), or a HAR
+recording from the network tab of a browser or from a phone's proxy. Record it
+without answering anything.
 
   --answers <file>   JSON list of { "question", "options", "answer" } (required)
   --click <text>     press this button or text first, e.g. "Start quiz" (repeatable)
@@ -41,8 +47,7 @@ async function main() {
   });
   if (values.help) return console.log(HELP), 0;
   if (!positionals.length || !values.answers) return console.error(HELP), 2;
-  const urls = positionals.map((p) => (/^[a-z]+:\/\//i.test(p) ? p : `http://${p}`));
-  const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload'].includes(t.name)).map(({ name, value }) => {
+    const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload'].includes(t.name)).map(({ name, value }) => {
     if (name === 'reload') return { reload: true };
     if (name === 'click') return { click: value };
     const cut = value.indexOf('=');
@@ -56,7 +61,16 @@ async function main() {
 
   const documents = [];
   const skipped = [];
-  for (const url of urls) {
+  for (const from of positionals) {
+    if (from === '-' || (existsSync(from) && statSync(from).isFile())) {
+      const got = from === '-' ? readSaved('standard input', readFileSync(0, 'utf8')) : readSaved(from, readFileSync(from, 'utf8'));
+      if (!got.length) skipped.push(`${from === '-' ? 'standard input' : from} (no data in it)`);
+      documents.push(...got);
+      continue;
+    }
+    // Loaded only when needed, so that files can be checked where no browser is installed.
+    const { collect } = await import('./collect.js');
+    const url = /^[a-z]+:\/\//i.test(from) ? from : `http://${from}`;
     const got = await collect(url, { steps, wait, reload: !values['no-reload'], login: values.login, headed: values.headed, browser: values.browser });
     documents.push(...got.documents);
     skipped.push(...got.skipped);
@@ -78,10 +92,10 @@ async function main() {
     if (items.length > limit) console.log(`  and ${items.length - limit} more (use --json to see all)`);
   };
   if (leaks.length) {
-    console.log(`LEAK: the right answers reached the browser before anything was submitted.\n`);
+    console.log('LEAK: the right answers were sent before anything was submitted.\n');
     list(leaks, 6);
   } else if (result.shown === 0) {
-    console.log('NOT CHECKED: none of your questions appeared on the page. Does the quiz need --click or --login?');
+    console.log('NOT CHECKED: none of your questions appeared. Does the quiz need --click, --type or --login?');
   } else if (clashes.length) {
     console.log('NOT CHECKED: the page holds a key that disagrees with your answers file. One of the two is wrong.\n');
     list(clashes, 4);
