@@ -56,9 +56,9 @@ const place = (url) => {
 /**
  * Documents come back in the order they arrived, so that a value can be matched with the question
  * that was open at the time.
- * @returns {Promise<{documents: {where: string, value: any}[], skipped: string[]}>}
+ * @returns {Promise<{documents: {where: string, value: any, live: boolean, time: number, acted: number}[], skipped: string[]}>}
  */
-export async function collect(url, { steps = [], wait = 1000, login, reload = true, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
+export async function collect(url, { steps = [], wait = 1000, watch = 0, login, reload = true, headed = false, browser: channel = 'chrome', timeout = 30_000 } = {}) {
   const browser = await chromium.launch({ channel, headless: !headed });
   try {
     const context = await browser.newContext({ storageState: login });
@@ -66,28 +66,37 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     const skipped = [];
     const reading = new Set();
     let clock = 0;
-    const add = (where, value, at = clock++) => {
-      if (value !== undefined && value !== null && typeof value === 'object') documents.push({ where, value, at });
+    let acted = Date.now();
+    let watching = false;
+    // What arrives after nobody did anything was sent by the quiz of its own accord.
+    const now = (pushed) => ({ at: clock++, time: Date.now(), acted, live: pushed || watching });
+    const add = (where, value, when = now(false)) => {
+      if (value !== undefined && value !== null && typeof value === 'object') documents.push({ where, value, ...when });
     };
     context.on('response', (response) => {
       const type = (response.headers()['content-type'] ?? '').toLowerCase();
       const status = response.status();
       if (SKIP.test(type) || status === 204 || status === 304 || (status >= 300 && status < 400)) return;
       const where = `${response.request().method()} ${place(response.url())}`;
-      const at = clock++;
+      const when = now(type.includes('event-stream'));
       const job = response.body().then((bytes) => {
         if (bytes.length > MAX_BYTES) return skipped.push(`${where} (larger than 15 MB)`);
         const text = bytes.toString('utf8');
-        if (type.includes('html')) return readHtml(where, text).forEach((d) => add(d.where, d.value, at));
-        return add(where, readText(text, type), at);
+        if (type.includes('html')) return readHtml(where, text).forEach((d) => add(d.where, d.value, when));
+        return add(where, readText(text, type), when);
       }, (e) => skipped.push(`${where} (${e.message.split('\n')[0]})`)).finally(() => reading.delete(job));
       reading.add(job);
     });
     const page = await context.newPage();
     page.on('websocket', (ws) => ws.on('framereceived', ({ payload }) => {
-      if (typeof payload === 'string') add(`WebSocket ${place(ws.url())}`, readText(payload));
+      if (typeof payload === 'string') add(`WebSocket ${place(ws.url())}`, readText(payload), now(true));
       else skipped.push(`WebSocket ${place(ws.url())} (binary message)`);
     }));
+    const troubles = [];
+    page.on('pageerror', (e) => troubles.push(e.message.split('\n')[0]));
+    page.on('response', (r) => { if (r.status() >= 400) troubles.push(`${place(r.url())} answered with status ${r.status()}`); });
+    // A step that finds nothing is often a page that did not start.
+    const failed = (what) => new Error(what + (troubles.length ? `. The page had trouble: ${troubles.slice(0, 3).join('; ')}` : ''));
     page.on('dialog', (d) => (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {}));
 
     const settle = async () => {
@@ -107,29 +116,42 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     };
     await readPage('');
     const again = async () => {
+      acted = Date.now();
+      watching = false;
       await page.reload({ waitUntil: 'load', timeout }).catch((e) => skipped.push(`the page after a reload (${e.message.split('\n')[0]})`));
       await settle();
       await readPage(' after a reload');
     };
-    for (const { click: name, type: field, text, reload: now } of steps) {
-      if (now) {
+    for (const { click: name, type: field, text, reload: reloads } of steps) {
+      if (reloads) {
         await again();
         continue;
       }
+      acted = Date.now();
       if (field !== undefined) {
         const named = `[name=${JSON.stringify(field)}], [id=${JSON.stringify(field)}]`;
         const target = page.getByLabel(field, { exact: true }).or(page.getByPlaceholder(field, { exact: true })).or(page.locator(named)).first();
         await target.fill(text, { timeout: 10_000 }).catch(() => {
-          throw new Error(`could not type into "${field}": no field with that label, placeholder, name or id`);
+          throw failed(`could not type into "${field}": no field with that label, placeholder, name or id`);
         });
         continue;
       }
-      const target = page.getByRole('button', { name, exact: true }).or(page.getByText(name, { exact: true })).first();
-      await target.click({ timeout: 10_000 }).catch(() => {
-        throw new Error(`could not click "${name}": no such button or text on the page`);
+      const exact = page.getByRole('button', { name, exact: true }).or(page.getByText(name, { exact: true })).first();
+      // The name of a button can also hold the name of its icon.
+      const loose = page.getByRole('button', { name }).first();
+      await exact.or(loose).first().waitFor({ timeout: 10_000 }).catch(() => {});
+      await (await exact.count() ? exact : loose).click({ timeout: 3000 }).catch(() => {
+        throw failed(`could not click "${name}": no such button or text on the page`);
       });
       await settle();
       await readPage(` after "${name}"`);
+    }
+
+    if (watch) {
+      // A live quiz sends its questions one by one, when its host does.
+      watching = true;
+      await page.waitForTimeout(watch);
+      await readPage(' at the end');
     }
 
     // A page that is opened again may bring back more than it did the first time.
@@ -143,7 +165,7 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
     const cookies = await context.cookies(page.url());
     if (cookies.length) add('cookies', expand(Object.fromEntries(cookies.map((c) => [c.name, c.value]))));
     documents.sort((a, b) => a.at - b.at);
-    return { documents: documents.map(({ where, value }) => ({ where, value })), skipped };
+    return { documents: documents.map(({ at, ...document }) => document), skipped };
   } finally {
     await browser.close();
   }

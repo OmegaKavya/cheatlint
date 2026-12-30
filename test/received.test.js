@@ -21,6 +21,9 @@ const html = (attr) => `<!doctype html><title>Quiz</title>${QUIZ.map((q) => `<h3
 const har = (entries) => JSON.stringify({ log: { entries: entries.map(([mimeType, text, more]) => ({ request: { method: 'GET', url: 'https://quiz.example/api/quiz?id=4' }, response: { content: { mimeType, text } }, ...more })) } });
 const live = (extra) => ({ _webSocketMessages: QUIZ.flatMap((q, i) => [{ type: 'send', data: `42["ready",${q.right}]` }, { type: 'receive', data: `42${JSON.stringify(['ask', { ...SAFE[i], ...extra(q) }])}` }]) });
 
+const timed = (gap) => ({ _webSocketMessages: QUIZ.flatMap((q, i) => [[0, ['ask', SAFE[i]]], [gap, ['result', { correct: q.right }]]]
+  .map(([after, m]) => ({ type: 'receive', time: 1.7e9 + i * 10 + after, data: `42${JSON.stringify(m)}` }))) });
+
 test('saved replies, pages, scripts and recordings are checked without a browser', async () => {
   const cases = {
     'reply.json': [JSON.stringify(LEAKY), 1],
@@ -33,6 +36,8 @@ test('saved replies, pages, scripts and recordings are checked without a browser
     'live.har': [har([['', '', live((q) => ({ k: q.right }))]]), 1],
     // The player's own messages are not something the server gave away.
     'live-safe.har': [har([['', '', live(() => ({}))]]), 0],
+    'told-early.har': [har([['', '', timed(0.1)]]), 1],
+    'told-later.har': [har([['', '', timed(5)]]), 0],
     'broken.har': ['{}', 2],
     'empty.txt': ['', 2],
   };

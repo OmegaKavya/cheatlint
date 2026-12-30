@@ -149,6 +149,22 @@ test('a key that arrives apart from its question is matched by time', () => {
   assert.notEqual(detect(play(state).slice(0, 2), ANSWERS).findings[0]?.level, 'leak', 'one hit is not proof');
 });
 
+test('a live quiz may show the right answer once a question has closed', () => {
+  // Each question opens 10 seconds after the one before; the key follows after `gap` milliseconds.
+  const play = (gap, more = {}) => QUIZ.flatMap((q, i) => [[0, ['ask', SAFE[i]]], [gap, ['result', { correctIndex: q.right, votes: [0, 0, 0, 0] }]]]
+    .map(([after, message]) => ({ where: 'WebSocket /live', value: [message], live: true, acted: 0, time: 1e6 + i * 10_000 + after, ...more })));
+  const [shown, ...rest] = detect(play(6000), ANSWERS).findings;
+  assert.deepEqual([shown.level, shown.after, rest.length], ['later', 6, 0]);
+  assert.equal(detect(play(200), ANSWERS).findings[0].level, 'leak', 'sent while the question was open');
+  assert.equal(detect(play(6000, { live: false }), ANSWERS).findings[0].level, 'leak', 'asked for by the page');
+  // The page was reloaded a second before the key came back.
+  const rejoin = play(6000).map((d) => (d.value[0][0] === 'result' ? { ...d, acted: d.time - 1000 } : d));
+  assert.equal(detect(rejoin, ANSWERS).findings[0].level, 'leak', 'brought back by a reload');
+  // A field that is sent with every question stays a leak when it is repeated at the end.
+  const both = play(6000).map((d, i) => (i % 2 ? d : { ...d, value: [['ask', { ...d.value[0][1], correctIndex: QUIZ[i / 2].right }]] }));
+  assert.equal(detect(both, ANSWERS).findings[0].level, 'leak');
+});
+
 test('one address per question is one source', () => {
   const documents = QUIZ.map((q, i) => ({ where: `GET /question/${i + 1}?seen=${i * 7}`, value: { ...SAFE[i], z: q.right } }));
   const [first] = detect(documents, ANSWERS).findings;

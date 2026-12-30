@@ -26,6 +26,7 @@ without answering anything.
   --no-reload        never reload
   --login <file>     Playwright storage state, for a quiz behind a sign-in
   --wait <ms>        extra time for the page to load its data (default 1000)
+  --watch <seconds>  then keep watching, for a live quiz whose host moves it on
   --browser <name>   chrome, msedge or chromium (default chrome)
   --headed           show the browser window
   --json             print the result as JSON
@@ -41,13 +42,13 @@ async function main() {
     tokens: true,
     options: {
       answers: { type: 'string' }, click: { type: 'string', multiple: true }, type: { type: 'string', multiple: true }, reload: { type: 'boolean', multiple: true },
-      'no-reload': { type: 'boolean' }, login: { type: 'string' }, wait: { type: 'string', default: '1000' },
+      'no-reload': { type: 'boolean' }, login: { type: 'string' }, wait: { type: 'string', default: '1000' }, watch: { type: 'string', default: '0' },
       browser: { type: 'string', default: 'chrome' }, headed: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) return console.log(HELP), 0;
   if (!positionals.length || !values.answers) return console.error(HELP), 2;
-    const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload'].includes(t.name)).map(({ name, value }) => {
+  const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type', 'reload'].includes(t.name)).map(({ name, value }) => {
     if (name === 'reload') return { reload: true };
     if (name === 'click') return { click: value };
     const cut = value.indexOf('=');
@@ -56,6 +57,8 @@ async function main() {
   });
   const wait = Number(values.wait);
   if (!Number.isInteger(wait) || wait < 0) throw new Error('--wait must be a number of milliseconds');
+  const watch = Number(values.watch) * 1000;
+  if (!(watch >= 0 && watch <= 3_600_000)) throw new Error('--watch must be a number of seconds, up to 3600');
   const answers = JSON.parse(readFileSync(values.answers, 'utf8'));
   readAnswers(answers);
 
@@ -71,13 +74,14 @@ async function main() {
     // Loaded only when needed, so that files can be checked where no browser is installed.
     const { collect } = await import('./collect.js');
     const url = /^[a-z]+:\/\//i.test(from) ? from : `http://${from}`;
-    const got = await collect(url, { steps, wait, reload: !values['no-reload'], login: values.login, headed: values.headed, browser: values.browser });
+    const got = await collect(url, { steps, wait, watch, reload: !values['no-reload'], login: values.login, headed: values.headed, browser: values.browser });
     documents.push(...got.documents);
     skipped.push(...got.skipped);
   }
   const result = { ...detect(documents, answers), skipped };
   const leaks = result.findings.filter((f) => f.level === 'leak');
   const suspects = result.findings.filter((f) => f.level === 'suspect');
+  const later = result.findings.filter((f) => f.level === 'later');
   const clashes = result.findings.filter((f) => f.level === 'mismatch');
   const status = leaks.length ? 1 : result.shown === 0 || clashes.length ? 2 : 0;
   if (values.json) return console.log(JSON.stringify({ status, ...result }, null, 2)), status;
@@ -85,9 +89,9 @@ async function main() {
   const list = (items, limit) => {
     // One field can be seen both as a list and as separate parts: print it once.
     const seen = new Set();
-    items = items.filter((f) => { const id = `${f.where.replace(/\?.*$/, '')} ${f.field.replaceAll('[*]', '')}`; return !seen.has(id) && seen.add(id); });
+    items = items.filter((f) => { const id = `${f.where.replace(/\?.*$/, '')} ${f.field.replaceAll('[*]', '').replace(/^\./, '')}`; return !seen.has(id) && seen.add(id); });
     for (const f of items.slice(0, limit)) {
-      console.log(`  ${plain(f.where)}\n    ${plain(f.field)}\n    ${plain(f.means)} (${f.hits} of ${f.seen} questions)`);
+      console.log(`  ${plain(f.where)}\n    ${plain(f.field)}\n    ${plain(f.means)} (${f.hits} of ${f.seen} questions)${f.after ? `, ${f.after} seconds or more after the question` : ''}`);
     }
     if (items.length > limit) console.log(`  and ${items.length - limit} more (use --json to see all)`);
   };
@@ -95,12 +99,16 @@ async function main() {
     console.log('LEAK: the right answers were sent before anything was submitted.\n');
     list(leaks, 6);
   } else if (result.shown === 0) {
-    console.log('NOT CHECKED: none of your questions appeared. Does the quiz need --click, --type or --login?');
+    console.log('NOT CHECKED: none of your questions appeared. Does the quiz need --click, --type or --login?\nA live quiz that shows its questions only on a shared screen cannot be checked from here.');
   } else if (clashes.length) {
     console.log('NOT CHECKED: the page holds a key that disagrees with your answers file. One of the two is wrong.\n');
     list(clashes, 4);
   } else {
     console.log(`No leak found in ${result.shown} of ${result.total} questions.`);
+  }
+  if (later.length) {
+    console.log('\nSent later. Right only if the question had closed by then:');
+    list(later, 4);
   }
   if (!leaks.length && suspects.length) {
     console.log('\nWorth a look, too little to be sure:');

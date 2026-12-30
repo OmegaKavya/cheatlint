@@ -9,11 +9,12 @@ import { createHash } from 'node:crypto';
 import { findWords, norm } from './text.js';
 
 const LUCK = 0.01;             // chance of a false alarm accepted for one run
+const CLOSED = 2500;           // milliseconds after which a live quiz may have closed a question
 const NO_OPTIONS = 1 / 20;     // chance that an unrelated value equals a typed answer
 const TELLING = /correct|answer|solution|solve|right|truth|valid|(^|[^a-z])(key|ans|sol|expected)([^a-z]|$)/i;
 const HASHES = { 32: 'md5', 40: 'sha1', 64: 'sha256', 96: 'sha384', 128: 'sha512' };
 
-const RANK = { leak: 0, mismatch: 1, suspect: 2 };
+const RANK = { leak: 0, mismatch: 1, later: 2, suspect: 3 };
 
 const isScalar = (v) => ['string', 'number', 'boolean'].includes(typeof v);
 const isBranch = (v) => v !== null && typeof v === 'object';
@@ -340,11 +341,30 @@ function inTurn(docs, hitsOf) {
   return [...groups.values()];
 }
 
+/**
+ * How long after its question a live quiz sent this, in milliseconds. A player who clicks or
+ * reloads asks for the state of the quiz again, so the time counts from there.
+ */
+const delay = (doc, q) => (doc?.live ? doc.time - Math.max(q.time, doc.acted) : 0);
+
+/**
+ * Splits off what arrived when the question may have been closed. Showing the right answer then
+ * is how a live quiz works, so it must not count as a leak, nor hide in the count of one.
+ */
+function splitLate(fields) {
+  return fields.flatMap((f) => {
+    const late = f.cells.map((_, i) => f.delays[i] > CLOSED);
+    if (!late.includes(true)) return [f];
+    const keep = (wanted) => f.cells.map((ways, i) => (late[i] === wanted ? ways : undefined));
+    return [{ ...f, cells: keep(false) }, { ...f, cells: keep(true), late: Math.min(...f.delays.filter((_, i) => late[i])) }];
+  });
+}
+
 /** Reads every field around one group of questions as a possible pointer to an option. */
 function examine(rows, extra, salts) {
   const fields = new Map();
   const spots = [];
-  const field = (id, make) => { if (!fields.has(id)) fields.set(id, { cells: [], ...make() }); return fields.get(id); };
+  const field = (id, make) => { if (!fields.has(id)) fields.set(id, { cells: [], delays: [], ...make() }); return fields.get(id); };
 
   rows.forEach((row, i) => {
     const { q, record, doc } = row;
@@ -383,7 +403,9 @@ function examine(rows, extra, salts) {
         }
       }
       for (const [p, ways] of values) {
-        field(`${from}\u0001${p}`, () => ({ part, path: [...part.path, ...(p ? p.split('\u0000') : [])] })).cells[i] = ways;
+        const f = field(`${from}\u0001${p}`, () => ({ part, path: [...part.path, ...(p ? p.split('\u0000') : [])] }));
+        f.cells[i] = ways;
+        f.delays[i] = delay(part.doc, q);
       }
     }
 
@@ -409,6 +431,7 @@ function examine(rows, extra, salts) {
         values.forEach((v, at2) => { if (values.indexOf(v) === at2 && values.lastIndexOf(v) === at2) ways.set(v, at2); });
         const f = field(`${from}\u0001option\u0001${p}`, () => ({ part: holder, path: [...holder.path, ...options.base, '*', ...p.split('\u0000')], flag: true, clear: true }));
         f.cells[i] = ways;
+        f.delays[i] = delay(holder.doc, q);
         // Clear means a yes or no: every wrong option has the same value.
         const wrong = new Set(values.filter((_, k) => k !== row.right));
         f.clear &&= wrong.size === 1 && (values.length > 2 || values.includes(undefined) || /^(true|1|yes|y|correct|right)$/i.test(values[row.right]));
@@ -426,7 +449,7 @@ function examine(rows, extra, salts) {
       if (shift !== 0 && shift !== 1) for (const i of seen) f.cells[i].set(`the position of the right option, plus ${shift}`, f.numbers[i] - shift);
     }
   }
-  return { fields: [...fields.values()], spots };
+  return { fields: splitLate([...fields.values()]), spots };
 }
 
 function judge(rows, { fields, spots }) {
@@ -437,7 +460,7 @@ function judge(rows, { fields, spots }) {
   const guesses = new Set();
   const readings = [];
   for (const f of fields) {
-    const seen = Object.keys(f.cells).map(Number);
+    const seen = f.cells.flatMap((ways, i) => (ways ? [i] : []));
     if (!seen.length) continue;
     for (const way of new Set(seen.flatMap((i) => [...f.cells[i].keys()]))) {
       const picks = seen.map((i) => f.cells[i].get(way));
@@ -461,16 +484,17 @@ function judge(rows, { fields, spots }) {
     if (seen.length >= 2 && p < LUCK) level = 'leak';
     else if (told && all && (seen.length >= 3 || sure)) level = 'leak';
     else if (all && (told ? sure || !f.flag : seen.length >= 3 && p < 0.5)) level = 'suspect';
-    if (!level) continue;
+    if (!level || (f.late && level !== 'leak')) continue;
+    if (f.late) level = 'later';
     const means = !f.flag ? way : way === undefined ? 'is missing on the right option only' : `is "${String(way).slice(0, 40)}" on the right option only`;
-    out.push({ level, where: f.part.doc.where, field: show(f.path), means, hits, seen: seen.length, luck: Math.min(1, p), told });
+    out.push({ level, where: f.part.doc.where, field: show(f.path), means, hits, seen: seen.length, luck: Math.min(1, p), told, ...(f.late && { after: Math.floor(f.late / 1000) }) });
   }
   // A field with a telling name that always picks an option, but not the one in the answers file:
   // one of the two is wrong, and a pass would hide it.
   for (const { f, way, seen, same, hits } of readings) {
     const told = TELLING.test(String(f.path.filter((k) => k !== '*' && !isIndex(k)).at(-1) ?? ''));
     const picks = f.flag ? /^(true|1|yes)$/i.test(way) : way === 'the right answer';
-    if (same || !told || !picks || !f.part.doc || seen.length < 3 || hits / seen.length >= 0.8 || !seen.every((i) => rows[i].size && f.cells[i].has(way))) continue;
+    if (same || f.late || !told || !picks || !f.part.doc || seen.length < 3 || hits / seen.length >= 0.8 || !seen.every((i) => rows[i].size && f.cells[i].has(way))) continue;
     out.push({ level: 'mismatch', where: f.part.doc.where, field: show(f.path), means: 'always picks one option, and agrees with your answers file', hits, seen: seen.length, luck: 1 });
   }
   const places = spots.filter((s) => s.holder.doc);
@@ -503,7 +527,9 @@ export function readAnswers(list) {
 }
 
 /**
- * @param {{where: string, value: any}[]} documents what the browser received
+ * @param {{where: string, value: any, live?: boolean, time?: number, acted?: number}[]} documents
+ *   what the browser received. `live` marks what the server sent unasked, at `time`; `acted` is when
+ *   the player last did something.
  * @param {{question: string, options?: string[], answer: string}[]} answers
  */
 export function detect(documents, answers) {
@@ -512,6 +538,7 @@ export function detect(documents, answers) {
     const nodes = [...walk(d.value)];
     return { ...d, scalars: nodes.filter((n) => isScalar(n.value)), branches: nodes.filter((n) => isBranch(n.value) && Object.keys(n.value).length) };
   });
+  for (const q of questions) q.time = Infinity;
   const groups = new Map();
   const shown = new Set();
   const hitsOf = new Map();
@@ -520,6 +547,7 @@ export function detect(documents, answers) {
     hitsOf.set(doc, hits);
     for (const hit of hits) {
       shown.add(hit.q);
+      hit.q.time = Math.min(hit.q.time, doc.time ?? Infinity);
       const id = `${sameSource(doc.where)}\u0001${pattern(hit.path)}`;
       if (!groups.has(id)) groups.set(id, new Map());
       if (!groups.get(id).has(hit.q)) groups.get(id).set(hit.q, { q: hit.q, doc, record: recordOf(doc, hit, hits) });

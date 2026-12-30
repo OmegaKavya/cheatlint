@@ -13,6 +13,9 @@ export function readReply(where, text, type = '') {
 }
 
 function readRecording(har) {
+  // Browsers write the time of a message in seconds, and of a page as a date.
+  const opened = har.log.entries.filter((e) => /html/.test(e.response?.content?.mimeType)).map((e) => Date.parse(e.startedDateTime));
+  const pushed = ({ time }) => (time > 0 ? { live: true, time: time * 1000, acted: Math.max(-Infinity, ...opened.filter((t) => t <= time * 1000)) } : {});
   return har.log.entries.flatMap(({ request, response, _webSocketMessages: messages = [] }) => {
     const { pathname, search } = new URL(request.url);
     const { text = '', encoding, mimeType = '' } = response.content ?? {};
@@ -21,7 +24,7 @@ function readRecording(har) {
     return [
       ...(text && !BINARY.test(mimeType) ? readReply(`${request.method} ${pathname}${search}`, body, mimeType) : []),
       ...(Object.keys(cookies).length ? [{ where: 'cookies', value: expand(cookies) }] : []),
-      ...messages.filter((m) => m.type === 'receive').flatMap((m) => readReply(`WebSocket ${pathname}`, m.data, 'text')),
+      ...messages.filter((m) => m.type === 'receive').flatMap((m) => readReply(`WebSocket ${pathname}`, m.data, 'text').map((d) => ({ ...d, ...pushed(m) }))),
     ];
   });
 }

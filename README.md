@@ -39,7 +39,9 @@ middle of a live quiz, put `--reload` among the steps, once per question:
 
     ... --click Join --reload --click "Rejoin" --reload --click "Rejoin" --reload --click "Rejoin"
 
-If your quiz shows the right answer when time runs out, that is not a leak: stop before it happens.
+For a live quiz that its host moves on, keep watching with `--watch 60` (seconds). Many live quizzes show the right
+answer when a question closes. That is fair, so an answer that arrives on its own more than 2.5 seconds after its
+question is listed as "sent later" and does not count as a leak. Check that the question had really closed by then.
 
     LEAK: the right answers were sent before anything was submitted.
 
@@ -80,15 +82,19 @@ You must already have the key to run it, so it is no help to someone trying to c
 
 ## How well it works
 
-On 11 open-source quiz apps that have their own server, each run on my own computer, it found 2 that send the right
-answers to the player. One of the two showed up only after I taught it to read Socket.IO messages. It called the other 9
-clean, though in four of them it saw only some of the questions. One of the 9 was not clean: it sends the current answer
-to a player who reloads the page in the middle of a question. I found that by reading its code, and then taught cheatlint
-to reload; it now reports it, 5 questions out of 5.
+I ran 20 open-source quiz apps on my own computer, each with its own server and the same 8 questions. Six of them send
+the right answers to the player before anything is answered. cheatlint calls 13 clean, though in four of those it saw
+only some of the questions. One could not be checked, because its players see only coloured buttons and never the
+question.
 
-Before that I tried it on made-up apps:
+It did not get there on the first try. The real apps showed me three mistakes, now fixed:
 
-These 34 small quiz apps were written without sight of the detector. Each group was run once before looking at
+- It could not read Socket.IO messages, and missed one leak because of that.
+- It never reloaded the page, and missed an app that sends the current answer to a player who comes back in the middle of
+  a question. I found that one by reading the code.
+- It accused a fair live quiz that shows the right answer only after each question closes.
+
+Before that I tried it on made-up apps. These 34 small quiz apps were written without sight of the detector. Each group was run once before looking at
 which ones leaked.
 
 | Group | Leaks caught | Safe quizzes wrongly accused |
@@ -100,7 +106,8 @@ After more fixes it catches 16 of those 18, but it has now seen them, so that is
 
 ## What it cannot do
 
-- It sees only what arrives before the first answer. A quiz that loads one question at a time is checked on the first.
+- It sees only what arrives before the first answer. A quiz that waits for an answer before it loads the next question is checked on the first.
+- A live quiz that shows its questions only on a shared screen cannot be checked from a player's phone.
 - A leak that needs a second player, or an unusual order of steps, is missed.
 - A key hidden behind a homemade formula or an unusual hash is missed.
 - "No leak found" means it found none, not that there is none.

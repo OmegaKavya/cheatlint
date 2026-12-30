@@ -19,5 +19,5 @@ export function findLeaks(reply, answers) {
   const { findings, shown } = detect(documents, answers);
   // A test that looked at the wrong reply must not pass.
   if (!shown) throw new Error('none of the questions are in this reply');
-  return findings.filter((f) => f.level !== 'suspect');
+  return findings.filter((f) => f.level === 'leak' || f.level === 'mismatch');
 }
