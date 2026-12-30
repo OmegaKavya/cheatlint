@@ -342,6 +342,19 @@ function inTurn(docs, hitsOf) {
 }
 
 /**
+ * When each question opened: the first time it was sent alone, as a list of all questions may be
+ * loaded long before. Takes [{ key, time, alone }] and returns a map from key to time.
+ */
+export function openings(seen) {
+  const out = new Map();
+  for (const { key, time = Infinity, alone } of [...seen].sort((a, b) => b.alone - a.alone)) {
+    const old = out.get(key);
+    if (!old || (old.alone === alone && time < old.time)) out.set(key, { time, alone });
+  }
+  return new Map([...out].map(([key, { time }]) => [key, time]));
+}
+
+/**
  * How long after its question a live quiz sent this, in milliseconds. A player who clicks or
  * reloads asks for the state of the quiz again, so the time counts from there.
  */
@@ -383,7 +396,7 @@ function examine(rows, extra, salts) {
       ? entries(record.value).filter(([, v]) => isScalar(v) && String(v).length <= 40 && !/\s/.test(v)).slice(0, 4).map(([, v]) => String(v)) : [];
     const mixed = salts.slice(0, 6).flatMap((s) => ids.flatMap((id) => ['', ':', '|', '-', '_', '.'].flatMap((gap) => [s + gap + id, id + gap + s])));
     const read = pointer(q, options, [...new Set([...salts, ...ids, ...mixed])]);
-    if (options) spots.push({ row: i, holder });
+    if (options && !late(holder.doc, q)) spots.push({ row: i, holder });
 
     for (const part of parts) {
       const inOptions = (path) => part === holder && path.length > options.base.length && startsWith(path, options.base)
@@ -539,7 +552,7 @@ export function detect(documents, answers) {
     const nodes = [...walk(d.value)];
     return { ...d, scalars: nodes.filter((n) => isScalar(n.value)), branches: nodes.filter((n) => isBranch(n.value) && Object.keys(n.value).length) };
   });
-  for (const q of questions) q.time = Infinity;
+  const seen = [];
   const groups = new Map();
   const shown = new Set();
   const hitsOf = new Map();
@@ -548,12 +561,22 @@ export function detect(documents, answers) {
     hitsOf.set(doc, hits);
     for (const hit of hits) {
       shown.add(hit.q);
-      hit.q.time = Math.min(hit.q.time, doc.time ?? Infinity);
+      seen.push({ key: hit.q, time: doc.time, alone: hits.every((h) => h.q === hit.q) });
       const id = `${sameSource(doc.where)}\u0001${pattern(hit.path)}`;
       if (!groups.has(id)) groups.set(id, new Map());
-      if (!groups.get(id).has(hit.q)) groups.get(id).set(hit.q, { q: hit.q, doc, record: recordOf(doc, hit, hits) });
+      const first = groups.get(id).get(hit.q);
+      const row = { q: hit.q, doc, record: recordOf(doc, hit, hits) };
+      if (!first) groups.get(id).set(hit.q, row);
+      else if (first.doc !== doc && JSON.stringify(first.record.value) !== JSON.stringify(row.record.value)) {
+        // The same source may say more the next time, such as after a reload: keep its last word too.
+        const again = `${id}\u0001again`;
+        if (!groups.has(again)) groups.set(again, new Map());
+        groups.get(again).set(hit.q, row);
+      }
     }
   }
+  const opened = openings(seen);
+  for (const q of questions) q.time = opened.get(q) ?? Infinity;
   // A list of answers with no questions beside it can still follow the order of the answers file.
   if (questions.length >= 2 && shown.size) groups.set('', new Map(questions.map((q) => [q, { q, record: { path: [], value: undefined } }])));
 

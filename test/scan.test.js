@@ -15,9 +15,19 @@ test('a key with a telling name is found without the answers', () => {
     'text': [(q) => ({ correctAnswer: q.answer }), 'items[*].correctAnswer'],
     'flag on the options': [(q) => ({ options: q.options.map((text) => ({ text, isCorrect: text === q.answer })) }), 'items[*].options[*].isCorrect'],
     'options as fields': [(q) => ({ options: undefined, ...Object.fromEntries(q.options.map((o, i) => [`option${L[i]}`, o])), answer: L[q.right] }), 'items[*].answer'],
+    'id of the right option': [(q, i) => ({ options: q.options.map((text, k) => ({ id: `o${i}${k}`, text })), correct_answer_id: `o${i}${q.right}` }), 'items[*].correct_answer_id'],
+    'true or false': [(q, i) => ({ options: ['True', 'False'], correct: i % 2 === 0 }), 'items[*].correct'],
+    'after another text': [(q) => ({ category: 'World capitals', options: undefined, choices: q.options, correct: q.right }), 'items[*].correct'],
     'beside the wrong ones': [(q) => ({ options: undefined, correct_answer: q.answer, incorrect_answers: q.options.filter((o) => o !== q.answer) }), 'items[*].correct_answer'],
   };
   for (const [name, [f, field]] of Object.entries(cases)) assert.deepEqual(fields(quiz(f)), [field], name);
+});
+
+test('long lists do not slow it down', () => {
+  const ids = () => Array.from({ length: 40_000 }, (_, i) => `id-${i}`);
+  const start = Date.now();
+  scan([{ where: 'GET /seen', value: { seen: [ids(), ids()] } }]);
+  assert.ok(Date.now() - start < 3000);
 });
 
 test('what only sounds like a key is not reported', () => {
@@ -26,6 +36,8 @@ test('what only sounds like a key is not reported', () => {
     'empty, for the player to fill in': () => ({ answer: '', correct: null }),
     'points for a right answer': (q) => ({ correctBonus: q.right, correct: 1 }),
     'the player\'s own answer': (q) => ({ yourAnswer: q.answer, answered: 1 }),
+    'how many to pick': (q, i) => ({ answersRequired: 1 + (i % 2) }),
+    'whether it was answered right': (q, i) => ({ correct: i % 2 === 0 }),
     'numbered entries': (q, i) => ({ key: i % 4 }),
     'wrong options only': (q) => ({ incorrect_answers: q.options.slice(0, 2) }),
   };

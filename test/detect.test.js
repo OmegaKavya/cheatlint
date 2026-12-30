@@ -165,6 +165,21 @@ test('a live quiz may show the right answer once a question has closed', () => {
   assert.equal(detect(both, ANSWERS).findings[0].level, 'leak');
 });
 
+test('the time of a question counts from when it was sent alone', () => {
+  const live = (time, value) => ({ where: 'WebSocket /live', value: [value], live: true, acted: 0, time });
+  const lobby = live(1000, ['quiz', SAFE]);
+  const open = QUIZ.map((q, i) => live(20_000 * (i + 1), ['open', { ...SAFE[i], correct: q.right }]));
+  assert.equal(detect([lobby, ...open], ANSWERS).findings[0]?.level, 'leak', 'all questions were loaded before');
+  const asked = QUIZ.map((q, i) => live(20_000 * (i + 1), ['open', SAFE[i]]));
+  const review = live(300_000, ['review', QUIZ.map((q) => ({ question: q.question, votes: [q.answer, ...q.options.filter((o) => o !== q.answer)] }))]);
+  assert.notEqual(detect([...asked, review], ANSWERS).findings[0]?.level, 'leak', 'a review at the end may put the right one first');
+});
+
+test('a source is read again when it says more the second time', () => {
+  const reply = (extra) => ({ where: 'GET /state', value: { questions: SAFE.map((q, i) => ({ ...q, ...extra(QUIZ[i]) })) } });
+  assert.equal(detect([reply(() => ({})), reply((q) => ({ z: q.right }))], ANSWERS).findings[0]?.level, 'leak');
+});
+
 test('one address per question is one source', () => {
   const documents = QUIZ.map((q, i) => ({ where: `GET /question/${i + 1}?seen=${i * 7}`, value: { ...SAFE[i], z: q.right } }));
   const [first] = detect(documents, ANSWERS).findings;

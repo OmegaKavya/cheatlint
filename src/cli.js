@@ -24,7 +24,8 @@ without answering anything.
                      fill in a field first, e.g. "Your name=Sam" (repeatable;
                      clicks and typing happen in the order given)
   --reload           reload at this point, among the clicks and typing (repeatable);
-                     without it, the page is reloaded once at the end
+                     without it, the page is reloaded once at the end,
+                     unless --watch is used
   --no-reload        never reload
   --login <file>     Playwright storage state, for a quiz behind a sign-in
   --wait <ms>        extra time for the page to load its data (default 1000)
@@ -101,7 +102,9 @@ async function main() {
   const result = { ...detect(documents, answers), skipped };
   const leaks = result.findings.filter((f) => f.level === 'leak');
   const suspects = result.findings.filter((f) => f.level === 'suspect');
-  const later = result.findings.filter((f) => f.level === 'later');
+  const plainField = (f) => `${f.where.replace(/\?.*$/, '')} ${f.field.replaceAll('[*]', '').replace(/^\./, '')}`;
+  // What leaks at once needs no second mention for being sent again later.
+  const later = result.findings.filter((f) => f.level === 'later' && !leaks.some((l) => plainField(l) === plainField(f)));
   const clashes = result.findings.filter((f) => f.level === 'mismatch');
   const status = leaks.length ? 1 : result.shown === 0 || clashes.length ? 2 : 0;
   if (values.json) return console.log(JSON.stringify({ status, ...result }, null, 2)), status;
@@ -109,7 +112,7 @@ async function main() {
   const list = (items, limit) => {
     // One field can be seen both as a list and as separate parts: print it once.
     const seen = new Set();
-    items = items.filter((f) => { const id = `${f.where.replace(/\?.*$/, '')} ${f.field.replaceAll('[*]', '').replace(/^\./, '')}`; return !seen.has(id) && seen.add(id); });
+    items = items.filter((f) => { const id = plainField(f); return !seen.has(id) && seen.add(id); });
     for (const f of items.slice(0, limit)) {
       console.log(`  ${plain(f.where)}\n    ${plain(f.field)}\n    ${plain(f.means)} (${f.hits} of ${f.seen} questions)${f.after ? `, ${f.after} seconds or more after the question` : ''}`);
     }

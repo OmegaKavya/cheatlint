@@ -140,30 +140,35 @@ export async function collect(url, { steps = [], wait = 1000, watch = 0, login, 
       // The name of a button can also hold the name of its icon.
       const loose = page.getByRole('button', { name }).first();
       await exact.or(loose).first().waitFor({ timeout: 10_000 }).catch(() => {});
-      await (await exact.count() ? exact : loose).click({ timeout: 3000 }).catch(() => {
+      await (await exact.count() ? exact : loose).click({ timeout: 10_000 }).catch(() => {
         throw failed(`could not click "${name}": no such button or text on the page`);
       });
       await settle();
       await readPage(` after "${name}"`);
     }
 
+    const readStores = async () => {
+      for (const [name, value] of Object.entries(await page.evaluate(readState))) {
+        if (Object.keys(value).length) add(name === 'globals' ? 'global variables' : name, expand(value));
+      }
+      const cookies = await context.cookies(page.url());
+      if (cookies.length) add('cookies', expand(Object.fromEntries(cookies.map((c) => [c.name, c.value]))));
+    };
     if (watch) {
+      // Read now, or a key that was there from the start would seem to have come at the end.
+      await readStores();
       // A live quiz sends its questions one by one, when its host does.
       watching = true;
       await page.waitForTimeout(watch);
       await readPage(' at the end');
     }
 
-    // A page that is opened again may bring back more than it did the first time.
-    if (reload && !steps.some((s) => s.reload)) await again();
+    // A page that is opened again may bring back more than it did the first time. After watching,
+    // the quiz may be over, and showing the answers then is fair.
+    if (reload && !watch && !steps.some((s) => s.reload)) await again();
 
     await Promise.allSettled([...reading]);
-    const state = await page.evaluate(readState);
-    for (const [name, value] of Object.entries(state)) {
-      if (Object.keys(value).length) add(name === 'globals' ? 'global variables' : name, expand(value));
-    }
-    const cookies = await context.cookies(page.url());
-    if (cookies.length) add('cookies', expand(Object.fromEntries(cookies.map((c) => [c.name, c.value]))));
+    await readStores();
     documents.sort((a, b) => a.at - b.at);
     return { documents: documents.map(({ at, ...document }) => document), skipped };
   } finally {

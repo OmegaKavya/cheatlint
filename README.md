@@ -41,7 +41,7 @@ Leave out `options` for typed answers. For a quiz behind a sign-in, pass a Playw
 join a live quiz, fill in the form first: `--type "Your name=Sam" --click Join`. If each question has its own page, give
 all the addresses.
 
-The page is reloaded once at the end, because some quizzes bring back more than they first sent. To reload in the
+The page is reloaded once at the end (not with `--watch`), because some quizzes bring back more than they first sent. To reload in the
 middle of a live quiz, put `--reload` among the steps, once per question:
 
     ... --click Join --reload --click "Rejoin" --reload --click "Rejoin" --reload --click "Rejoin"
@@ -118,7 +118,8 @@ the 16 safe ones, over a number that never changed; it no longer does. It accuse
 
 ## What it cannot do
 
-- It sees only what arrives before the first answer. A quiz that waits for an answer before it loads the next question is checked on the first.
+- It sees only what arrives before the first answer. A quiz that waits for an answer before it
+  loads the next question is checked on the first.
 - A live quiz that shows its questions only on a shared screen cannot be checked from a player's phone.
 - A leak that needs a second player, or an unusual order of steps, is missed.
 - A key hidden behind a homemade formula or an unusual hash is missed.

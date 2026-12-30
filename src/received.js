@@ -14,8 +14,9 @@ export function readReply(where, text, type = '') {
 
 function readRecording(har) {
   // Browsers write the time of a message in seconds, and of a page as a date.
+  const ms = (time) => (time > 1e11 ? time : time * 1000);
   const opened = har.log.entries.filter((e) => /html/.test(e.response?.content?.mimeType)).map((e) => Date.parse(e.startedDateTime));
-  const pushed = ({ time }) => (time > 0 ? { live: true, time: time * 1000, acted: Math.max(-Infinity, ...opened.filter((t) => t <= time * 1000)) } : {});
+  const pushed = ({ time }) => (time > 0 ? { live: true, time: ms(time), acted: Math.max(-Infinity, ...opened.filter((t) => t <= ms(time))) } : {});
   return har.log.entries.flatMap(({ request, response, _webSocketMessages: messages = [] }) => {
     const { pathname, search } = new URL(request.url);
     const { text = '', encoding, mimeType = '' } = response.content ?? {};
