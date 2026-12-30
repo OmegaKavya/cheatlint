@@ -121,30 +121,57 @@ It did not get there on the first try. The real apps showed me three mistakes, n
   a question. I found that one by reading the code.
 - It accused a fair live quiz that shows the right answer only after each question closes.
 
-I also tried it on 50 small made-up quiz apps, written without sight of the detector. Each group was run once
-before looking at which ones leaked.
+I also tried it on 102 small made-up quiz apps, written without sight of the detector. Each group was run once before
+looking at which ones leaked. For the last group, the task was to hide the key in ways I would not have thought of.
 
 | Group | Leaks caught | Safe quizzes wrongly accused |
 | --- | --- | --- |
 | First 14 apps | 4 of 8 | 0 of 6 |
-| Next 20 apps, after fixing what the first group showed | 6 of 10 | 0 of 10 (one came back as "could not check") |
-| Last 16 apps, many of them live quizzes, after the real apps | 4 of 8 | 0 of 8 |
+| Next 20 | 6 of 10 | 0 of 10 (one came back as "could not check") |
+| Next 16, many of them live quizzes | 4 of 8 | 0 of 8 |
+| Next 32, after a rebuild | 9 of 20 | 0 of 12 |
+| Last 20 | 8 of 13 | 0 of 7 |
 
-So on quizzes it has never seen, expect it to find about half of the leaks (14 of 26), and rarely to accuse a safe one.
-After more fixes it catches 23 of those 26, but it has now seen them, so that is not a fair score.
+So when a key is hidden on purpose, expect it to find about half (31 of 59). It accused none of the 43 safe quizzes. After
+each group I fixed what it had missed, so it now finds most of them, but it has seen them, and that is not a fair score.
+Most real leaks are simpler: a field sent by mistake, as in the six real apps above.
 
-The quick look finds only 6 of those 26, as most of them hide the key under a plain name. At first it also accused 3 of
-the 24 safe ones, over a number that never changed or the answer to the question before; it no longer does. It accused none of 677 files of library code.
+`npm run grid` puts the parts of the list below together in 23,335 ways and checks that each one is caught, and that the
+same quiz with another key is not accused. That guards against breaking something. It cannot show what I did not think of.
+
+The quick look is much weaker. It found only 6 of the first 26 leaks, as most of them hide the key under a plain name. It
+also accused 4 of the 43 safe quizzes at first; the causes are fixed.
+
+## What it looks for
+
+A leak has to fit every line here. One that does and is missed is a bug, so please report it.
+
+- **How the key is written.** The text, position, letter or id of the right option, or of all the wrong ones. A yes or no for
+  each option. A sentence that names it. For typed answers, the answer or a pattern that accepts it. Any of these in base64,
+  hex, URL encoding, character codes, ROT13 or backwards, or two of those on top of each other. A common hash of it (MD5,
+  SHA, CRC-32, FNV-1a, djb2, hashCode), also with a salt or question id that is sent too.
+- **Or a mark on the options:** a flag, class, attribute or comment that only the right one has or lacks, the lowest or
+  highest number, or always the same place in the list.
+- **How it is attached.** Inside the question, in a list beside it or in another reply, in the same or reverse order, by id,
+  number or text, or in one text for the whole quiz, such as "BADC".
+- **Where it is.** JSON, XML, CSV, scripts, HTML, response headers, WebSocket text messages, event streams, frames, shadow DOM,
+  cookies, storage, IndexedDB, variables, React and Vue components, and data the page unscrambles into JSON.
+- **When it arrives.** While the page loads, after your steps, after a reload, or in a live quiz before or within 2.5 seconds
+  of the question.
+- **How many questions.** Three where the field has a telling name, such as `correct`. Otherwise about 6 with four options or
+  10 with true or false. With fewer, a match could be luck, and it is listed as "worth a look".
 
 ## What it cannot do
 
-- It sees only what arrives before the first answer. A quiz that waits for an answer before it
-  loads the next question is checked on the first.
-- A live quiz that shows its questions only on a shared screen cannot be checked from a player's phone.
+- "No leak found" means it found none, not that there is none. Each report ends with what that run could not check, such as
+  questions that never appeared.
+- It cannot see through real encryption, a homemade formula or an unusual hash, or read binary messages.
+- It sees only what arrives before the first answer. A quiz that waits for an answer before it loads the next question is
+  checked on the first.
+- A live quiz that shows its questions only on a shared screen, or as pictures, cannot be checked.
 - A live quiz that sends the key to players who come back needs one `--reload` per question; a single one proves too little.
 - A leak that needs a second player, or an unusual order of steps, is missed.
-- A key hidden behind a homemade formula or an unusual hash is missed.
-- "No leak found" means it found none, not that there is none.
+- Leave questions with more than one right answer out of the answers file.
 - It cannot stop someone photographing the screen or asking a friend.
 
 Use it on quizzes you own.
