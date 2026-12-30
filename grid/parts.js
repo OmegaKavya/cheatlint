@@ -5,6 +5,8 @@ import { crc32 } from 'node:zlib';
 import { expand } from '../src/parse.js';
 import { readReply } from '../src/received.js';
 
+const hex = (v) => Buffer.from(String(v)).toString('hex');
+const said = (q) => `Because it is ${q.answer}, as the lesson showed.`;
 const b64 = (v) => Buffer.from(String(v)).toString('base64');
 const back = (s) => [...String(s)].reverse().join('');
 const hash = (kind, v, as = 'hex') => createHash(kind).update(String(v)).digest(as);
@@ -38,7 +40,7 @@ export const WRITTEN = {
   'bit mask': (q) => 1 << q.right,
   'every wrong option': (q) => q.options.filter((_, i) => i !== q.right),
   'every wrong position': (q) => q.options.map((_, i) => i).filter((i) => i !== q.right),
-  'sentence with the text': (q) => `Because it is ${q.answer}, as the lesson showed.`,
+  'sentence with the text': said,
   'sentence with the letter': (q) => `The correct answer is ${'ABCD'[q.right]}, as the lesson showed.`,
   'base64 text': (q) => b64(q.answer),
   'base64 position': (q) => b64(q.right),
@@ -48,6 +50,15 @@ export const WRITTEN = {
   'base64 backwards': (q) => back(b64(q.answer)),
   'text backwards': (q) => back(q.answer),
   'text backwards in base64': (q) => b64(back(q.answer)),
+  'ROT13 of the base64 text': (q) => rot13(b64(q.answer)),
+  'base64 of the ROT13 text': (q) => b64(rot13(q.answer)),
+  'hex text backwards': (q) => back(hex(q.answer)),
+  'hex text in base64': (q) => b64(hex(q.answer)),
+  'hex letter': (q) => hex('ABCD'[q.right]),
+  'sentence with the text in base64': (q) => b64(said(q)),
+  'sentence with the text in ROT13': (q) => rot13(said(q)),
+  'sentence with the text backwards': (q) => back(said(q)),
+  'sentence with the letter in base64': (q) => b64(`The correct answer is ${'ABCD'[q.right]}, as the lesson showed.`),
   'hex text': (q) => Buffer.from(q.answer).toString('hex'),
   'ROT13 text': (q) => rot13(q.answer),
   'URL-encoded text': (q) => encodeURIComponent(q.answer).replace(/^./, (c) => `%${c.charCodeAt(0).toString(16)}`),
@@ -72,6 +83,13 @@ export const WRITTEN = {
 
 // What a typed answer, which has no options to point at, can be written as.
 export const TYPED = /^(text(?! and)|list with one text|sentence with the text|base64 (text|twice|backwards)|hex text|ROT13|URL|character|MD5|SHA-(1|256|512) (of the (text|small)|in base64|with (a salt|the question id)$)|FNV|CRC|hashCode|HMAC)/;
+
+const rule = (q) => `^\\s*(?:${q.answer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})\\s*$`;
+export const RULES = {
+  'pattern': rule,
+  'pattern between slashes': (q) => `/${rule(q)}/i`,
+  'pattern in base64': (q) => b64(rule(q)),
+};
 
 // Each returns the extra fields of option i.
 export const ON_OPTIONS = {
@@ -112,6 +130,7 @@ export const ATTACHED = {
   'by question number': (qs, key) => [top(qs.map(plain)), Object.fromEntries(qs.map((q, i) => [`q${i + 1}`, key(q)]))],
   'by question text': (qs, key) => [top(qs.map(plain)), Object.fromEntries(qs.map((q) => [q.question, key(q)]))],
   'rows with the question id, mixed': (qs, key) => [top(qs.map(plain)), mix(qs.map((q) => ({ of: q.id, z: key(q) })))],
+  'rows with the question id in a part of their own': (qs, key) => [top(qs.map(plain)), mix(qs.map((q) => ({ about: { question: q.id }, z: key(q) })))],
   'one reply for each question': (qs, key) => qs.map((q) => ({ salt: SALT, ...plain(q), z: key(q) })),
   'one reply for each question, one for each key': (qs, key) => qs.flatMap((q) => [{ salt: SALT, ...plain(q) }, { z: key(q) }]),
   'all questions, then one reply for each key': (qs, key) => [top(qs.map(plain)), ...qs.map((q) => ({ z: key(q) }))],
@@ -119,6 +138,10 @@ export const ATTACHED = {
 export const JOINED = {
   'one text for all': (qs, key) => [top(qs.map(plain), { z: qs.map(key).join('') })],
   'one text with commas': (qs, key) => [top(qs.map(plain), { z: qs.map(key).join(',') })],
+  'one text backwards': (qs, key) => [top(qs.map(plain), { z: qs.map(key).reverse().join('') })],
+  'one text in base64': (qs, key) => [top(qs.map(plain), { z: b64(qs.map(key).join('')) })],
+  'one text in hex, backwards': (qs, key) => [top(qs.map(plain), { z: hex(qs.map(key).reverse().join('')) })],
+  'one text with commas in base64': (qs, key) => [top(qs.map(plain)), { z: b64(qs.map(key).join(',')) }],
   'one text with numbers': (qs, key) => [top(qs.map(plain), { z: qs.map((q, i) => `${i + 1}-${key(q)}`).join(' ') })],
 };
 
@@ -159,6 +182,8 @@ export const LAID_OUT = {
   'questions kept by id': (qs, key) => json({ salt: SALT, byId: Object.fromEntries(qs.map((q) => [q.id, { ...plain(q), z: key(q) }])) }),
   'questions kept by name': (qs, key) => json({ salt: SALT, all: Object.fromEntries(qs.map((q) => [`${q.ids[0]}-${'abcdefghijkl'[q.id % 12]}`, { ...plain(q), z: key(q) }])) }),
   'an address for each question': (qs, key) => qs.flatMap((q) => readReply(`GET /questions/${q.question.toLowerCase().replace(/\W+/g, '-')}`, JSON.stringify({ salt: SALT, ...plain(q), z: key(q) }), 'application/json')),
+  'an address for each question, and one for each key': (qs, key) => qs.flatMap((q) => [['questions', { salt: SALT, ...plain(q) }], ['hints', { z: key(q) }]].flatMap(([dir, v]) => readReply(`GET /${dir}/${q.question.toLowerCase().replace(/\W+/g, '-')}`, JSON.stringify(v), 'application/json'))),
+  'a header of the reply for each question': (qs, key) => qs.flatMap((q, i) => [{ where: `GET /q/${q.ids[0]}, headers`, time: i, value: expand({ 'x-k': [key(q)].flat().join(',') }) }, { where: `GET /q/${q.ids[0]}`, time: i, value: { salt: SALT, ...plain(q) } }]),
   'a variable for each question': (qs, key) => js(`const salt="${SALT}";${qs.map((q, i) => `const q${i + 1}=${code({ ...plain(q), z: key(q) })};`).join('')}`),
   'options as numbered fields': (qs, key) => json(qs.map((q) => ({ salt: SALT, id: q.id, question: q.question, ...Object.fromEntries(q.options.map((o, i) => [`option${i + 1}`, o])), z: key(q) }))),
   'options as fields named by letter': (qs, key) => json(qs.map((q) => ({ salt: SALT, id: q.id, question: q.question, ...Object.fromEntries(q.options.map((o, i) => ['ABCD'[i], o])), z: key(q) }))),
@@ -189,6 +214,19 @@ export const IN_TABLES = {
   'spreadsheet with the text': (qs) => readReply('GET /quiz.csv', csv([['Question', 'A', 'B', 'C', 'D', 'Extra'], ...qs.map((q) => [q.question, ...q.options, q.answer])]), 'text/csv'),
   'spreadsheet with the letter': (qs) => readReply('GET /quiz.csv', csv([['Question', 'A', 'B', 'C', 'D', 'Extra'], ...qs.map((q) => [q.question, ...q.options, 'ABCD'[q.right]])]), 'text/csv'),
   ...Object.fromEntries(Object.entries(ON_OPTIONS).map(([k, f]) => [`table of options, ${k}`, (qs) => json(...tables(qs, f))])),
+};
+
+// Fields that are named after the options, or numbered like them.
+export const NAMED_AFTER = {
+  'lowest number': (q, i) => q.id + (i === q.right ? 0 : 20 + ((i * 7 + q.id) % 9)),
+  'highest number': (q, i) => q.id + (i === q.right ? 50 : (i * 7 + q.id) % 9),
+  'mark': (q, i) => (i === q.right ? 1 : 0),
+};
+export const FIELD_NAMES = {
+  'time_a to time_d': (q, i) => `time_${'abcd'[i]}`,
+  'weightA to weightD': (q, i) => `weight${'ABCD'[i]}`,
+  'v1 to v4': (q, i) => `v${i + 1}`,
+  'names with the text': (q, i) => `anim_${q.options[i].toLowerCase().replaceAll(' ', '_')}`,
 };
 
 // Pages written by the server: how the options are shown, and where the key is left.
@@ -230,6 +268,7 @@ const early = {
   'in a message right after the question': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i), ['ask', ask(q)]), live(socket, at(i, 300), ['more', { z: key(q) }])]),
   'in a message right before the question': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i, -300), ['next', { z: key(q) }]), live(socket, at(i), ['ask', ask(q)])]),
   'two seconds after the question': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i), ['ask', ask(q)]), live(socket, at(i, 2000), ['more', { z: key(q) }])]),
+  'in a message that names the question by id': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i), ['ask', ask(q)]), live(socket, at(i, 600), ['chat', { by: `p${i % 3}` }]), live(socket, at(i, 1500), ['mood', { of: q.id, z: key(q) }])]),
   'one question ahead': (qs, key) => qs.map((q, i) => live(socket, at(i), ['ask', { now: ask(q), next: qs[i + 1] ? { ...ask(qs[i + 1]), z: key(qs[i + 1]) } : null }])),
   'all at once in the waiting room': (qs, key) => [live(socket, -5000, ['quiz', qs.map((q) => ({ ...ask(q), z: key(q) }))]), ...qs.map((q, i) => live(socket, at(i), ['ask', ask(q)]))],
   'in a state asked for every second': (qs, key) => qs.flatMap((q, i) => [0, 1000, 2000, 6000].map((after) => live('GET /state', at(i, after), { ...ask(q), z: after ? key(q) : null }))),
@@ -242,6 +281,8 @@ export const IN_TIME = {
   'in a message after the question closed': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i), ['ask', ask(q)]), live(socket, at(i, 5000), ['more', { z: key(q) }])]),
   'with the question again, after it closed': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i), ['ask', ask(q)]), live(socket, at(i, 5000), ['result', { ...ask(q), z: key(q) }])]),
   'in a state asked for every second, after it closed': (qs, key) => qs.flatMap((q, i) => [0, 1000, 2000, 5000, 6000].map((after) => live('GET /state', at(i, after), { ...ask(q), z: after < 5000 ? null : key(q) }))),
+  'in a message that names the question by id, after it closed': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i), ['ask', ask(q)]), live(socket, at(i, 5000), ['mood', { of: q.id, z: key(q) }])]),
+  'in a message by id that is empty at first': (qs, key) => qs.flatMap((q, i) => [live(socket, at(i), ['ask', ask(q)]), ...[500, 1500, 5000, 6000].map((after) => live(socket, at(i, after), ['mood', { of: q.id, z: after < 5000 ? '' : key(q) }]))]),
   'all at once at the end': (qs, key) => [...qs.map((q, i) => live(socket, at(i), ['ask', ask(q)])), live(socket, at(qs.length, 5000), ['review', qs.map((q) => ({ ...ask(q), z: key(q) }))])],
   'with the next question, for the one before': (qs, key) => qs.map((q, i) => live(socket, at(i), ['ask', { ...ask(q), before: i ? { z: key(qs[i - 1]) } : null }])),
 };

@@ -7,10 +7,11 @@ import { norm } from './text.js';
 
 const NAMED = /correct|answer|solution|(^|[^a-z])(key|ans|right)([^a-z]|$)|^is_?right|^right_?(option|choice|index)/i;
 const OTHER = /incorrect|wrong|answered|(your|user|my|given|chosen|selected)_?answer|answers?_?(count|time|limit|type|by|at|url|required|needed|allowed)$|(max|min|num)[a-z_]*answer|count$|total|last|prev|bonus|streak|score|points|marks?$/i;
-// Too common elsewhere to trust a bare number: lists and menus number their entries with `key`.
+// Too common elsewhere to trust a number, bare or as in v1: lists and menus number their entries with `key`.
 const VAGUE = /^(key|right)$/i;
 const ASKS = /question|title|text|prompt|stem|body|caption|^q$/i;
 const YES = /^(true|1|yes|y)$/i;
+const NO = /^(false|0|-1|no|n|null|undefined|)$/i;
 // Options written as fields of their own: optionA, option_1, b, choice3.
 const OPTION = /^(options?|choices?|opt|op|ans|answer)?[ _-]?([a-h]|[1-8])$/i;
 
@@ -84,7 +85,7 @@ export function scan(documents) {
           continue;
         }
         const values = isScalar(record[key]) ? [{ value: record[key] }] : scalars(record[key]);
-        const points = ({ value }) => (typeof value !== 'boolean' || yesNo) && !(VAGUE.test(key) && /^\d*$/.test(value)) && picks(value, list);
+        const points = ({ value }) => (typeof value !== 'boolean' || yesNo) && !(VAGUE.test(key) && /^([a-z]?\d+)?$/i.test(value)) && picks(value, list);
         if (values.length && values.length < list.keys.length && values.every(points)) {
           add([...path, key], 'points at one of the options', values.map(({ value }) => value).join());
         }
@@ -92,8 +93,9 @@ export function scan(documents) {
       const items = list.keys.map((k) => list.value[k]);
       if (list.value === record || !items.every(isBranch)) continue;
       for (const key of new Set(items.flatMap(Object.keys).filter(named))) {
+        // Options numbered 1 to 4 have a 1 as well, but no refusal beside it.
         const marked = items.filter((x) => YES.test(x[key])).length;
-        if (marked && marked < items.length) add([...path, list.key, 0, key], 'marks some options and not others', key);
+        if (marked && marked < items.length && items.every((x) => YES.test(x[key]) || NO.test(x[key]))) add([...path, list.key, 0, key], 'marks some options and not others', key);
       }
     }
   }

@@ -6,8 +6,8 @@ import { expand, readText } from './parse.js';
 
 const STREAM = /event-stream|ndjson|json-?seq|stream\+json|jsonl/;
 const MAX_BYTES = 15_000_000;
-// Headers that every site sends, or that name nothing but the connection.
-const USUAL = /^(accept|access-control|age$|allow$|alt-svc|cache|cf-|connection|content|cross-origin|date$|etag|expires|keep-alive|last-modified|link$|location|nel$|origin|permissions|pragma|referrer|report|server|set-cookie|strict|timing|trailer|transfer|upgrade|vary|via$|warning|www-|x-(powered-by|frame|content-type|xss|dns|download|permitted|ratelimit|request-id|cache|served|timer|robots|ua-))/i;
+// Headers whose content the standard fixes, or that only describe the connection.
+const USUAL = /^(accept-|access-control-|age$|allow$|alt-svc$|connection$|content-|cross-origin-|date$|expires$|keep-alive$|last-modified$|nel$|origin-|permissions-policy$|pragma$|referrer-policy$|report|set-cookie$|strict-transport|trailer$|transfer-encoding$|upgrade$|vary$|www-authenticate$|x-(powered-by|frame-options|content-type-options|xss-protection|dns-prefetch|download-options|permitted|ua-compatible))/i;
 const SKIP = /^(image|font|audio|video)\/|text\/css|wasm/;
 
 const place = (url) => {
@@ -53,7 +53,7 @@ export async function collect(url, { steps = [], wait = 1000, login, reload = tr
       if (SKIP.test(type) || status === 204 || status === 304 || (status >= 300 && status < 400)) return;
       const where = `${response.request().method()} ${place(response.url())}`;
       const when = now(watched);
-      const extra = Object.fromEntries(Object.entries(response.headers()).filter(([k]) => !USUAL.test(k)));
+      const extra = Object.fromEntries(Object.entries(response.headers()).filter(([k]) => !USUAL.test(k)).map(([k, v]) => [k, v.replace(/^(?:W\/)?"(.*)"$/s, '$1')]));
       if (Object.keys(extra).length) add(`${where}, headers`, expand(extra), when);
       // A stream is read bit by bit below, as its body may never end.
       if (STREAM.test(type)) return busy.delete(response.request());

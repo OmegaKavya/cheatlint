@@ -43,6 +43,11 @@ export function combinations() {
   for (const quiz of ['four options', 'true or false']) {
     each(P.LAID_OUT, (a, lay) => each(P.WRITTEN, (w, key) => { if (P.fits(a, w)) add(quiz, [a, w], (qs) => lay(qs, key)); }));
     each(P.IN_TABLES, (w, f) => { if (quiz === 'four options' || !/spreadsheet/.test(w)) add(quiz, ['in tables', w], f); });
+    each(P.FIELD_NAMES, (a, name) => each(P.NAMED_AFTER, (w, f) => {
+      const own = (q) => Object.fromEntries(q.options.map((_, i) => [name(q, i), f(q, i)]));
+      add(quiz, ['fields named after the options', a, w], (qs) => json([qs.map((q) => ({ id: q.id, question: q.question, options: q.options, ...own(q) }))]));
+      if (quiz === 'true or false') add(quiz, ['fields named after options it never sends', a, w], (qs) => json([qs.map((q) => ({ id: q.id, question: q.question, ...own(q) }))]));
+    }));
     each(P.SHOWN, (a, shown) => each(P.LEFT, (w, left) => add(quiz, [`page with ${a}`, w], (qs) => P.page(qs, shown, left))));
     each(P.TOO_EARLY, (a, send) => each(P.WRITTEN, (w, key) => add(quiz, [`live, ${a}`, w], (qs) => send(qs, key))));
     each(P.IN_TIME, (a, send) => each(P.WRITTEN, (w, key) => add(quiz, [`live, ${a}`, w], (qs) => send(qs, key), true)));
@@ -52,6 +57,7 @@ export function combinations() {
     add('true or false', [a, 'true or false'], (qs) => json(attach(qs, (q) => q.answer === 'True')));
     add('true or false', [a, '1 for true'], (qs) => json(attach(qs, (q) => +(q.answer === 'True'))));
     const bare = (qs, key) => JSON.parse(JSON.stringify(attach(qs, key)), (k, v) => (k === 'options' ? undefined : v));
+    each(P.RULES, (w, key) => add('typed', [a, w], (qs) => json(bare(qs, key))));
     each(P.WRITTEN, (w, key) => { if (P.TYPED.test(w)) add('typed', [a, w], (qs) => json(bare(qs, key))); });
   });
   each(P.JOINED, (a, attach) => {

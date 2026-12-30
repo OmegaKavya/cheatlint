@@ -5,6 +5,7 @@ import { findWords, norm } from './text.js';
 const HEX = { 32: 'md5', 40: 'sha1', 64: 'sha256', 96: 'sha384', 128: 'sha512' };
 const BYTES = { 16: 'md5', 20: 'sha1', 32: 'sha256', 48: 'sha384', 64: 'sha512' };
 const GAPS = ['', ':', '|', '-', '_', '.'];
+const MAX_ENCODED = 600;       // characters of a text that is decoded
 const FULL = 2;                // questions for which every recipe of a hash is tried
 
 const digestOf = (kind, text) => {
@@ -52,24 +53,24 @@ const DECODERS = {
   'URL-encoded': (s) => {
     try { return s.includes('%') ? decodeURIComponent(s) : undefined; } catch { return undefined; }
   },
+  'character codes': (s) => (/^\d{2,5}([,\s]+\d{2,5})+$/.test(s) ? String.fromCodePoint(...s.split(/[,\s]+/).map(Number)) : undefined),
 };
 const readable = (s) => s !== undefined && s !== '' && !/[\u0000-\u001f\u007f-\u009f\ufffd]/.test(s);
 
 /** Everything a text could be once decoded, up to twice over: [name, text, exact]. */
-function decoded(text) {
+export function decoded(text) {
   const out = [];
   for (const [name, decode] of Object.entries(DECODERS)) {
     const plain = decode(text);
     if (!readable(plain)) continue;
     // A number reversed or shifted is still a number, so only a real encoding may hold a position.
     out.push([name, plain, name === 'base64' || name === 'hex']);
-    if (name === 'ROT13') continue;
-    for (const second of ['base64', 'hex', 'reversed']) {
-      if (second === name) {
-        if (name !== 'base64') continue;
-      }
-      const twice = DECODERS[second](plain);
-      if (readable(twice)) out.push([`${name}, ${second}`, twice, second !== 'reversed' && plain.length > 3]);
+    for (const [second, again] of Object.entries(DECODERS)) {
+      // The same step twice changes nothing, but for base64. Reversing and ROT13 go in either order.
+      if ((second === name && name !== 'base64') || (name === 'ROT13' && second === 'reversed')) continue;
+      const twice = again(plain);
+      const exact = name === 'base64' || second === 'base64' || (plain.length > 3 && (name === 'hex' || second === 'hex'));
+      if (readable(twice)) out.push([`${name}, ${second}`, twice, exact]);
     }
   }
   return out;
@@ -239,6 +240,19 @@ export function pointer(q, options, hashing) {
   };
 
   const longest = Math.max(...items.map((x) => x.option.length));
+  /** What a sentence says: the one option it names, by text or by letter. */
+  const sentence = (text) => {
+    const ways = new Map();
+    const named = items.map((x, i) => [x.option, i]).filter(([o]) => text.length > o.length && findWords(text, o) !== -1);
+    // "New York" also names "York": only the longest match counts.
+    const own = named.filter(([o]) => !named.some(([other]) => other !== o && other.includes(o)));
+    if (own.length === 1) ways.set('text that names only the right answer', own[0][1]);
+    if (q.options && text.includes(' ')) {
+      const marks = new Set([...text.matchAll(NAMES_ONE)].map((m) => m[1]));
+      if (marks.size === 1) place(ways, [...marks][0], ', in a sentence');
+    }
+    return ways;
+  };
   const one = (value, where) => {
     const text = norm(value);
     if (!text) return new Map();
@@ -250,22 +264,20 @@ export function pointer(q, options, hashing) {
     if (typeof value !== 'string') return ways;
     const trimmed = value.trim();
     if (rule(trimmed)) ways.set('a pattern that accepts only the right answer', 0);
-    if (trimmed.length <= longest * 6 + 24) {
+    if (trimmed.length <= Math.max(MAX_ENCODED, longest * 6 + 24)) {
       // "6" reversed is still "6": it counts, or short answers would hide the pattern.
       for (const [name, plain, exact] of decoded(trimmed)) {
-        for (const [way, i] of simple(norm(plain))) if (way === 'the right answer' || exact) ways.set(`${way} (${name})`, i);
+        const inner = norm(plain);
+        for (const [way, i] of simple(inner)) if (way === 'the right answer' || exact) ways.set(`${way} (${name})`, i);
+        if (rule(plain)) ways.set(`a pattern that accepts only the right answer (${name})`, 0);
+        if (inner.includes(' ') && !byText.has(inner)) for (const [way, i] of sentence(inner)) ways.set(`${way} (${name})`, i);
       }
     }
-    if (!byText.has(text)) {
-      const named = items.map((x, i) => [x.option, i]).filter(([o]) => text.length > o.length && findWords(text, o) !== -1);
-      // "New York" also names "York": only the longest match counts.
-      const own = named.filter(([o]) => !named.some(([other]) => other !== o && other.includes(o)));
-      if (own.length === 1) ways.set('text that names only the right answer', own[0][1]);
-      if (q.options && text.includes(' ')) {
-        const marks = new Set([...text.matchAll(NAMES_ONE)].map((m) => m[1]));
-        if (marks.size === 1) place(ways, [...marks][0], ', in a sentence');
-      }
-    }
+    if (!byText.has(text)) for (const [way, i] of sentence(text)) ways.set(way, i);
+    // The wrong options in one text, or the only wrong one of two.
+    const parts = q.options && items.length > 2 && text.length < MAX_ENCODED ? text.split(/\s*[,;|]\s*/) : [];
+    if (parts.length === items.length - 1) for (const [way, i] of list(parts, where)) ways.set(way, i);
+    if (items.length === 2 && ways.has('the right answer')) ways.set('the right answer, for every option but the right one', 1 - ways.get('the right answer'));
     return ways;
   };
   const list = (values, where) => {

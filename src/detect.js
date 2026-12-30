@@ -5,7 +5,7 @@
 // questions. So every field near a question is read as a pointer to one of its options, where it
 // can be, and one that picks the right option for question after question, more often than luck
 // allows, is reported.
-import { asHash, entries, isBranch, isIndex, isScalar, namesOf, pattern, pointer } from './pointer.js';
+import { asHash, decoded, entries, isBranch, isIndex, isScalar, namesOf, pattern, pointer } from './pointer.js';
 import { findWords, norm } from './text.js';
 
 const LUCK = 0.01;             // chance of a false alarm accepted for one run
@@ -200,8 +200,23 @@ function prepare(d) {
   return { ...d, scalars: nodes.filter((n) => isScalar(n.value)), branches: nodes.filter((n) => isBranch(n.value) && Object.keys(n.value).length), columns: [...columns.values()].filter((list) => list.length > 1) };
 }
 
+/** The fields, at most three deep, by which rows can be asked for each of `ids`: [name, map from id to rows]. */
+function rowsById(list, ids) {
+  const out = [];
+  for (const { path } of scalars(list[0]).filter((n) => n.path.length <= (list.length > 500 ? 1 : 3)).slice(0, 40)) {
+    const byId = new Map();
+    for (const v of list) {
+      const id = String(at(v, path));
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push(v);
+    }
+    if (ids.every((id) => byId.has(id))) out.push([show(path), byId]);
+  }
+  return out;
+}
+
 /** Lists and maps elsewhere that line up with the questions: by order, or by the question's id. */
-function linesUp(docs, group, total) {
+function linesUp(docs, group, total, pushed) {
   const rows = [...group.values()];
   const extra = rows.map(() => []);
   const own = (doc, path) => rows.some((r) => r.doc === doc && (startsWith(path, r.record.path) || startsWith(r.record.path, path)));
@@ -225,10 +240,14 @@ function linesUp(docs, group, total) {
       && list.every((v) => v.length < 80)) ids.push(list);
   }
 
+  if (rows.length > 1 && rows.every((r) => r.doc?.headers) && new Set(rows.map((r) => r.doc)).size === rows.length) {
+    rows.forEach((r, i) => extra[i].push({ doc: r.doc.headers, path: [], how: 'headers', value: r.doc.headers.value }));
+  }
+
   for (const doc of docs) {
-    const adder = (path) => (how, pick) => {
+    const adder = (path, note) => (how, pick) => {
       const picked = rows.map((_, i) => pick(i));
-      if (picked.every((v) => v !== undefined && v !== null)) picked.forEach((v, i) => extra[i].push({ doc, path, how, value: v }));
+      if (picked.every((v) => v !== undefined && v !== null)) picked.forEach((v, i) => extra[i].push({ doc, path, how, note, value: v }));
     };
     for (const { path, value } of doc.branches) {
       if (own(doc, path)) continue;
@@ -255,15 +274,9 @@ function linesUp(docs, group, total) {
       for (const list of ids) {
         if (!Array.isArray(value) && list.every((id) => Object.hasOwn(value, id))) add('by id', (i) => value[list[i]]);
         if (Array.isArray(value) && isBranch(value[0]) && value.length >= rows.length) {
-          for (const field of Object.keys(value[0]).filter((k) => isScalar(value[0][k]))) {
-            const byId = new Map();
-            for (const v of value.filter(isBranch)) {
-              const id = String(v[field]);
-              if (!byId.has(id)) byId.set(id, []);
-              byId.get(id).push(v);
-            }
+          for (const [field, byId] of rowsById(value, list)) {
             // A table of options has several rows for each question.
-            if (list.every((id) => byId.has(id))) add(`by ${field}`, (i) => { const found = byId.get(list[i]); return found.length > 1 ? found : found[0]; });
+            add(`by ${field}`, (i) => { const found = byId.get(list[i]); return found.length > 1 ? found : found[0]; });
           }
         }
       }
@@ -275,13 +288,33 @@ function linesUp(docs, group, total) {
       const loose = nodes.filter((n) => !own(doc, n.path));
       if (!sizes.has(loose.length)) continue;
       const order = orderIn(loose.length);
-      if (order) adder(loose[0].path)('one by one', (i) => loose[order[i]].value);
+      if (!order) continue;
+      adder(loose[0].path)('one by one', (i) => loose[order[i]].value);
+      adder(loose[0].path)('one by one, in reverse order', (i) => loose[loose.length - 1 - order[i]].value);
     }
     for (const { path, value } of doc.scalars) {
       if (typeof value === 'boolean' || String(value).length < rows.length || own(doc, path)) continue;
-      for (const parts of split(value, sizes)) {
-        const order = orderIn(parts.length);
-        if (order) adder(path)('one text for all', (i) => parts[order[i]]);
+      const texts = [['', value], ...(typeof value === 'string' && value.length <= 5000 ? decoded(value.trim()).filter(([,, exact]) => exact) : [])];
+      for (const [note, text] of texts) {
+        for (const parts of split(text, sizes)) {
+          const order = orderIn(parts.length);
+          if (!order) continue;
+          adder(path, note)(`one text for all ${note}`, (i) => parts[order[i]]);
+          adder(path, note)(`one text for all ${note}, in reverse order`, (i) => parts[parts.length - 1 - order[i]]);
+        }
+      }
+    }
+  }
+  // Messages of a live quiz that name the question by its id.
+  for (const list of pushed) {
+    const value = list.map((d) => d.value);
+    const from = new Map(list.map((d) => [d.value, d]));
+    for (const known of ids) {
+      for (const [field, byId] of rowsById(value, known)) {
+        // The same message may come again when the question has closed: each has its own time.
+        for (const [which, n] of [['first', 0], ['last', -1]]) {
+          rows.forEach((_, i) => { const v = byId.get(known[i]).at(n); extra[i].push({ doc: from.get(v), path: [], how: `by ${field}, ${which}`, value: v }); });
+        }
       }
     }
   }
@@ -312,6 +345,29 @@ function findTables(docs) {
   return tables;
 }
 
+/** Each question may have an address of its own, with nothing in common but the shape of the reply. */
+function pool(groups) {
+  const lone = new Map();
+  for (const [id, rows] of groups) {
+    if (rows.size !== 1) continue;
+    const shape = id.split('\u0001').slice(1).join('\u0001');
+    if (!lone.has(shape)) lone.set(shape, []);
+    lone.get(shape).push(rows);
+  }
+  for (const [shape, list] of lone) {
+    if (list.length < 2) continue;
+    const all = new Map();
+    for (const rows of list) for (const [q, row] of rows) if (!all.has(q)) all.set(q, { ...row, anywhere: true });
+    groups.set(`any address\u0001${shape}`, all);
+  }
+}
+
+/** What tells one kind of message from another on the same connection: its name and its fields. */
+function shapeOf(doc) {
+  const names = doc.scalars.filter((n) => n.path.length <= 2 && n.path.every(isIndex)).map((n) => (typeof n.value === 'string' ? n.value.slice(0, 40) : ''));
+  return [names[0], ...new Set(doc.scalars.map((n) => pattern(n.path)))].join('\u0001');
+}
+
 /**
  * Messages that name no question, matched with the question that was open when they arrived:
  * a key fetched on its own, or a state sent again after a reload.
@@ -327,13 +383,12 @@ function inTurn(docs, hitsOf) {
       return;
     }
     if (!open) return;
-    // Different kinds of message share one connection: tell them apart by name and fields.
-    const names = doc.scalars.filter((n) => n.path.length <= 2 && n.path.every(isIndex)).map((n) => (typeof n.value === 'string' ? n.value.slice(0, 40) : ''));
-    const id = [sameSource(doc.where), names[0], ...new Set(doc.scalars.map((n) => pattern(n.path)))].join('\u0001');
+    const id = `${sameSource(doc.where)}\u0001${shapeOf(doc)}`;
     if (!groups.has(id)) groups.set(id, new Map());
     const group = groups.get(id);
     if (!group.has(open.hit.q)) group.set(open.hit.q, { q: open.hit.q, doc, record: { path: [], id: '', near: open.record.near, value: doc.value }, shown: open });
   });
+  pool(groups);
   return [...groups.values()];
 }
 
@@ -405,6 +460,36 @@ function asides(part, options, names) {
   return out;
 }
 
+/** Fields named after the options, such as time_true and time_false, or votesA to votesD. */
+function namedAfter(part, options, names) {
+  const out = [];
+  const { items, base } = options;
+  const labels = [items.map((x) => x.option), items.map((_, i) => String.fromCharCode(97 + i)), items.map((_, i) => String(i)), items.map((_, i) => String(i + 1))];
+  for (const { map } of names.values()) if (map.size === items.length) labels.push([...map].sort((a, b) => a[1] - b[1]).map(([v]) => v));
+  for (const { path, value } of isBranch(part.value) ? walk(part.value) : []) {
+    const keys = isBranch(value) && !Array.isArray(value) ? Object.keys(value) : [];
+    if (keys.length < items.length || keys.length > 80) continue;
+    const plain = keys.map((k) => k.replace(/([a-z])([A-Z\d])/g, '$1 $2').replace(/[\s_.-]+/g, ' ').trim().toLowerCase());
+    for (const label of labels) {
+      const found = new Map();
+      plain.forEach((k, j) => label.forEach((name, i) => {
+        const from = findWords(k, name);
+        if (from === -1 || k === name) return;
+        const rest = `${k.slice(0, from)}*${k.slice(from + name.length)}`;
+        if (!found.has(rest)) found.set(rest, []);
+        found.get(rest)[i] ??= keys[j];
+      }));
+      for (const [rest, own] of found) {
+        if (own.length !== items.length || own.includes(undefined) || new Set(own).size !== own.length || !own.every((k) => isScalar(value[k]))) continue;
+        // The options themselves may be kept in such fields.
+        if (part.holds && path.length === base.length && startsWith(path, base) && items.some((x) => own.includes(x.key))) continue;
+        out.push([pattern([...path, rest]), own.map((k) => String(value[k]))]);
+      }
+    }
+  }
+  return out;
+}
+
 /** Like pattern(), but keeps the place in a list whose entries are not alike, as in ["question", ["a", "b"], 1]. */
 function fieldName(root, path, q) {
   let node = root;
@@ -422,7 +507,7 @@ function examine(rows, extra, salts, tables, shared) {
   const fields = new Map();
   const spots = [];
   const memo = new Map();
-  const source = (row, part) => part.doc && (row.anywhere && part.doc === row.doc ? 'any address' : sameSource(part.doc.where));
+  const source = (row, part) => part.doc && (row.anywhere && (part.doc === row.doc || part.how === 'headers') ? `any address${part.how}` : sameSource(part.doc.where));
   const field = (id, make) => { if (!fields.has(id)) fields.set(id, { cells: [], delays: [], ...make() }); return fields.get(id); };
 
   // A field of the options: each of its values that stands on exactly one option points at it.
@@ -512,6 +597,11 @@ function examine(rows, extra, salts, tables, shared) {
         const f = field(`${from}\u0001${p}`, () => ({ part, path: [...part.path, ...(p.replace('\u0002', '') ? p.replace('\u0002', '').split('\u0000').map((k) => (/^\[\d+\]$/.test(k) ? '*' : k)) : [])] }));
         f.cells[i] = ways;
         f.delays[i] = delay(part.doc, q);
+      }
+      if (q.options) {
+        // The page may know the options, such as true and false, without being sent them.
+        const listed = options ?? { items: q.options.map((option, k) => ({ option, correct: k === q.correct })), base: [] };
+        for (const [p, cells] of namedAfter({ ...part, holds: mine.length > 0 }, listed, row.names)) onOptions(`${from}\u0001named\u0001${p}`, part, [...part.path, ...p.split('\u0000')], i, cells);
       }
       if (options) {
         for (const [p, cells] of asides({ ...part, holds: mine.length > 0 }, mine[0]?.options ?? options, row.names)) {
@@ -628,7 +718,7 @@ function judge(rows, { fields, spots }) {
     if (!level || (f.late && level !== 'leak')) continue;
     if (f.late) level = 'later';
     const means = !f.flag ? way : way === PRAISED ? 'says "correct" on the right option only' : typeof way === 'symbol' ? `is the ${way.description} on the right option` : way === undefined ? 'is missing on the right option only' : `is "${String(way).slice(0, 40)}" on the right option only`;
-    out.push({ level, where: f.part.doc.where, field: show(f.path), means, hits, seen: seen.length, luck: Math.min(1, p), told, ...(f.late && { after: Math.floor(f.late / 1000) }) });
+    out.push({ level, where: f.part.doc.where, field: show(f.path), means: f.part.note ? `${means} (${f.part.note})` : means, hits, seen: seen.length, luck: Math.min(1, p), told, ...(f.late && { after: Math.floor(f.late / 1000) }) });
   }
   // A field with a telling name that always picks an option, but not the one in the answers file:
   // one of the two is wrong, and a pass would hide it.
@@ -681,6 +771,8 @@ export function detect(documents, answers) {
   const questions = readAnswers(answers);
   for (const q of questions) q.others = questions.filter((o) => o.answer !== q.answer).map((o) => o.rawAnswer.trim());
   const docs = documents.map(prepare);
+  const kept = new Map(docs.map((d) => [`${d.where} ${d.time}`, d]));
+  for (const d of docs) if (d.time !== undefined) d.headers = kept.get(`${d.where}, headers ${d.time}`);
   const seen = [];
   const groups = new Map();
   const shown = new Set();
@@ -705,24 +797,25 @@ export function detect(documents, answers) {
       }
     }
   }
-  // Each question may come from an address of its own, with nothing in common but its shape.
-  const lone = [...groups].filter(([, rows]) => rows.size === 1);
-  for (const [id, rows] of lone) {
-    const shape = id.split('\u0001').slice(1).join('\u0001');
-    if (lone.filter(([other]) => other.split('\u0001').slice(1).join('\u0001') === shape).length < 2) continue;
-    const any = `any address\u0001${shape}`;
-    if (!groups.has(any)) groups.set(any, new Map());
-    for (const [q, row] of rows) if (!groups.get(any).has(q)) groups.get(any).set(q, { ...row, anywhere: true });
-  }
+  pool(groups);
   // Replies without a question that came from one address are one list, such as a key for each question.
   const quiet = new Map();
+  const live = new Map();
+  const put = (map, id, doc) => { if (!map.has(id)) map.set(id, []); map.get(id).push(doc); };
   for (const doc of docs) {
-    if (doc.live || hitsOf.get(doc).length) continue;
+    if (hitsOf.get(doc).length) continue;
     const where = sameSource(doc.where);
-    if (!quiet.has(where)) quiet.set(where, []);
-    quiet.get(where).push(doc);
+    if (doc.live) put(live, `${where}\u0001${shapeOf(doc)}`, doc);
+    else {
+      put(quiet, where, doc);
+      // The last part of an address may be the id or name of the question.
+      put(quiet, `${where.replace(/[^/]+$/, '*')}\u0001${/, headers$/.test(where)}\u0001${shapeOf(doc)}`, doc);
+    }
   }
-  const others = [...docs, ...[...quiet.values()].filter((list) => list.length > 2 && list.length < 200).map((list) => prepare({ where: list[0].where, value: list.map((d) => d.value) }))];
+  const several = (map) => [...map.values()].filter((list) => list.length > 2 && list.length < 200);
+  const joined = new Map(several(quiet).map((list) => [list.map((d) => docs.indexOf(d)).join(), list]));
+  const others = [...docs, ...[...joined.values()].map((list) => prepare({ where: list[0].where, value: list.map((d) => d.value) }))];
+  const pushed = several(live);
   const tables = findTables(others);
   const shared = new Map();
   const opened = openings(seen);
@@ -741,7 +834,7 @@ export function detect(documents, answers) {
   for (const group of [...groups.values(), ...turns]) {
     const rows = [...group.values()];
     const turn = turns.includes(group);
-    const extra = turn ? rows.map((r) => [{ doc: r.shown.doc, path: r.shown.record.path, how: 'the question', value: r.shown.record.value }]) : linesUp(others, group, questions.length);
+    const extra = turn ? rows.map((r) => [{ doc: r.shown.doc, path: r.shown.record.path, how: 'the question', value: r.shown.record.value }]) : linesUp(others, group, questions.length, pushed);
     const fields = examine(rows, extra, salts, tables, shared);
     const verdict = judge(rows, fields);
     for (const f of fields.puzzles) puzzles.set(`${f.where} ${f.field}`, f);
