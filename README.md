@@ -16,10 +16,10 @@ catches this for a long time, but it always stayed on my list of things to build
 cheatlint is a command you run in the terminal. You need Node 20 or later and Google Chrome. Install it once:
 
 ```
-npm install -g github:OmegaKavya/cheatlint
+npm install -g cheatlint
 ```
 
-Or run it without installing, with `npx github:OmegaKavya/cheatlint` in place of `cheatlint` below.
+Or run it without installing, with `npx cheatlint` in place of `cheatlint` below.
 
 Write down a few of your questions and their answers in `answers.json`:
 

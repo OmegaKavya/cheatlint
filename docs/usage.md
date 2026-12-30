@@ -47,7 +47,7 @@ curl -s http://localhost:3000/api/quiz/4 | cheatlint - --answers answers.json
 
 ## In your own tests
 
-Add it to your project with `npm install -D github:OmegaKavya/cheatlint`, then:
+Add it to your project with `npm install -D cheatlint`, then:
 
 ```js
 import { findLeaks } from 'cheatlint';

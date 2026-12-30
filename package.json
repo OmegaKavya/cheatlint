@@ -2,10 +2,23 @@
   "name": "cheatlint",
   "version": "0.1.0",
   "description": "Fails your build if your quiz sends the answers to the browser",
-  "private": true,
+  "keywords": [
+    "quiz",
+    "exam",
+    "answers",
+    "leak",
+    "security",
+    "testing",
+    "cli",
+    "edtech"
+  ],
   "type": "module",
   "license": "MIT",
-  "repository": "github:OmegaKavya/cheatlint",
+  "author": "Kavya Aggarwal",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OmegaKavya/cheatlint.git"
+  },
   "bin": {
     "cheatlint": "src/cli.js"
   },
