@@ -136,9 +136,11 @@ const nameOf = (node) => {
 /** The data written into a script, by variable name, plus every value the code compares against. */
 export function scriptData(source) {
   let tree;
+  let comments;
   for (const sourceType of ['module', 'script']) {
     try {
-      tree = parseJs(source, { ecmaVersion: 'latest', sourceType, allowReturnOutsideFunction: true });
+      comments = [];
+      tree = parseJs(source, { ecmaVersion: 'latest', sourceType, allowReturnOutsideFunction: true, onComment: (_, text) => comments.push(text) });
       break;
     } catch { /* try the other kind */ }
   }
@@ -151,6 +153,9 @@ export function scriptData(source) {
     for (let i = 2; key in data; i++) key = `${name ?? 'data'}#${i}`;
     data[key] = v;
   };
+  // Data can be left in a comment or a long text, one record on each line.
+  const addLines = (name, text) => { const rows = text.includes('"') ? lines(text) : []; if (rows.length) add(name, rows); };
+  for (const text of comments) addLines('(comment)', text);
   const stack = [[tree, undefined]];
   while (stack.length) {
     const [node, name] = stack.pop();
@@ -179,6 +184,7 @@ export function scriptData(source) {
     if (node.type === 'Literal' || node.type === 'TemplateLiteral') {
       const v = literal(node);
       if (typeof v === 'string' && (name || v.length > 11 || /^\s*[[{]/.test(v))) add(name, v);
+      if (typeof v === 'string' && v.includes('\n') && tryJson(v) === undefined) addLines(name, v);
       if (node.type === 'Literal') continue;
     }
     if (node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator)) {

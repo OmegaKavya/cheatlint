@@ -1,7 +1,7 @@
 // Reads HTML text as nested plain objects, without a browser. The shape matches what
 // collect.js reads from a live page: "@name" for attributes, "#text" and "#comment" for text.
 import { parse } from 'parse5';
-import { expand, readText, scriptData } from './parse.js';
+import { expand, readText } from './parse.js';
 
 const textOf = (node) => (node.nodeName === '#text' ? node.value
   : ['script', 'style'].includes(node.nodeName) ? '' : (node.childNodes ?? []).map(textOf).join(''));
@@ -40,6 +40,7 @@ export function readHtml(where, source) {
   }
   return [{ where, value: expand(tree) }, ...scripts.filter((s) => s.text.trim()).map((s) => ({
     where: `${where}, inline script${s.id ? ` #${s.id}` : ''}`,
-    value: readText(s.text) ?? expand(scriptData(s.text) ?? null),
+    // As a script first: one line of a list can pass for a message of its own.
+    value: readText(s.text, 'javascript') ?? readText(s.text) ?? null,
   }))].filter((d) => d.value !== null && typeof d.value === 'object');
 }
