@@ -1,0 +1,14 @@
+{
+  "name": "cheatlint",
+  "version": "0.1.0",
+  "description": "Fails your build if your quiz sends the answers to the browser",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "bin": { "cheatlint": "src/cli.js" },
+  "exports": "./src/index.js",
+  "files": ["src"],
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test test/" },
+  "dependencies": { "acorn": "^8.19.2", "playwright-core": "^1.66.1" }
+}

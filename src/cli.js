@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { collect } from './collect.js';
+import { detect, readAnswers } from './detect.js';
+
+const HELP = `Usage: cheatlint <address of your quiz>... --answers <file>
+
+Opens your quiz in Chrome, answers nothing, and checks whether what the page
+received gives the right answers away. Give several addresses when each question
+has its own page.
+
+  --answers <file>   JSON list of { "question", "options", "answer" } (required)
+  --click <text>     press this button or text first, e.g. "Start quiz" (repeatable)
+  --type <field=text>
+                     fill in a field first, e.g. "Your name=Sam" (repeatable;
+                     clicks and typing happen in the order given)
+  --login <file>     Playwright storage state, for a quiz behind a sign-in
+  --wait <ms>        extra time for the page to load its data (default 1000)
+  --browser <name>   chrome, msedge or chromium (default chrome)
+  --headed           show the browser window
+  --json             print the result as JSON
+
+Exit status: 0 nothing found, 1 the answers leak, 2 could not check.`;
+
+// Text from the page is printed, so control characters are spelled out.
+const plain = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+async function main() {
+  const { values, positionals, tokens } = parseArgs({
+    allowPositionals: true,
+    tokens: true,
+    options: {
+      answers: { type: 'string' }, click: { type: 'string', multiple: true }, type: { type: 'string', multiple: true }, login: { type: 'string' }, wait: { type: 'string', default: '1000' },
+      browser: { type: 'string', default: 'chrome' }, headed: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (values.help) return console.log(HELP), 0;
+  if (!positionals.length || !values.answers) return console.error(HELP), 2;
+  const urls = positionals.map((p) => (/^[a-z]+:\/\//i.test(p) ? p : `http://${p}`));
+  const steps = tokens.filter((t) => t.kind === 'option' && ['click', 'type'].includes(t.name)).map(({ name, value }) => {
+    if (name === 'click') return { click: value };
+    const cut = value.indexOf('=');
+    if (cut < 1) throw new Error(`--type needs field=text, and got "${value}"`);
+    return { type: value.slice(0, cut), text: value.slice(cut + 1) };
+  });
+  const wait = Number(values.wait);
+  if (!Number.isInteger(wait) || wait < 0) throw new Error('--wait must be a number of milliseconds');
+  const answers = JSON.parse(readFileSync(values.answers, 'utf8'));
+  readAnswers(answers);
+
+  const documents = [];
+  const skipped = [];
+  for (const url of urls) {
+    const got = await collect(url, { steps, wait, login: values.login, headed: values.headed, browser: values.browser });
+    documents.push(...got.documents);
+    skipped.push(...got.skipped);
+  }
+  const result = { ...detect(documents, answers), skipped };
+  const leaks = result.findings.filter((f) => f.level === 'leak');
+  const suspects = result.findings.filter((f) => f.level === 'suspect');
+  const clashes = result.findings.filter((f) => f.level === 'mismatch');
+  const status = leaks.length ? 1 : result.shown === 0 || clashes.length ? 2 : 0;
+  if (values.json) return console.log(JSON.stringify({ status, ...result }, null, 2)), status;
+
+  const list = (items, limit) => {
+    // One field can be seen both as a list and as separate parts: print it once.
+    const seen = new Set();
+    items = items.filter((f) => { const id = `${f.where} ${f.field.replaceAll('[*]', '')}`; return !seen.has(id) && seen.add(id); });
+    for (const f of items.slice(0, limit)) {
+      console.log(`  ${plain(f.where)}\n    ${plain(f.field)}\n    ${plain(f.means)} (${f.hits} of ${f.seen} questions)`);
+    }
+    if (items.length > limit) console.log(`  and ${items.length - limit} more (use --json to see all)`);
+  };
+  if (leaks.length) {
+    console.log(`LEAK: the right answers reached the browser before anything was submitted.\n`);
+    list(leaks, 6);
+  } else if (result.shown === 0) {
+    console.log('NOT CHECKED: none of your questions appeared on the page. Does the quiz need --click or --login?');
+  } else if (clashes.length) {
+    console.log('NOT CHECKED: the page holds a key that disagrees with your answers file. One of the two is wrong.\n');
+    list(clashes, 4);
+  } else {
+    console.log(`No leak found in ${result.shown} of ${result.total} questions.`);
+  }
+  if (!leaks.length && suspects.length) {
+    console.log('\nWorth a look, too little to be sure:');
+    list(suspects, 4);
+  }
+  if (result.shown && result.shown < result.total) console.log(`\n${result.total - result.shown} of ${result.total} questions never appeared, so nothing is known about them.`);
+  if (skipped.length) console.log(`\nCould not read: ${skipped.map(plain).join('; ')}`);
+  return status;
+}
+
+main().then((status) => { process.exitCode = status; }, (e) => {
+  console.error(`cheatlint: ${plain(e.message.split('\n')[0])}`);
+  process.exitCode = 2;
+});
