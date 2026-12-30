@@ -46,7 +46,7 @@ middle of a live quiz, put `--reload` among the steps, once per question:
 
     ... --click Join --reload --click "Rejoin" --reload --click "Rejoin" --reload --click "Rejoin"
 
-For a live quiz that its host moves on, keep watching with `--watch 60` (seconds). Many live quizzes show the right
+For a live quiz that its host moves on, keep watching with `--watch 60` (seconds), also among the steps. Many live quizzes show the right
 answer when a question closes. That is fair, so an answer that arrives on its own more than 2.5 seconds after its
 question is listed as "sent later" and does not count as a leak. Check that the question had really closed by then.
 
@@ -99,8 +99,8 @@ start command and address to yours. GitHub's Ubuntu machines already have Chrome
 ## How it decides
 
 The right answer is always on the page, as one of the options, so searching for its text proves nothing. cheatlint opens
-the quiz, answers nothing, and reads everything that arrived: responses, scripts, HTML, cookies, storage and WebSocket
-messages. Each value near a question is then read as a pointer to one of its options: a position, a letter, an id, a
+the quiz, answers nothing, and reads everything that arrived: responses, scripts, HTML, cookies, storage, WebSocket
+messages and event streams. Each value near a question is then read as a pointer to one of its options: a position, a letter, an id, a
 flag, a hash, base64, a sentence that names it. A field is reported when it picks the right option for question after
 question, more often than luck allows.
 
@@ -121,24 +121,27 @@ It did not get there on the first try. The real apps showed me three mistakes, n
   a question. I found that one by reading the code.
 - It accused a fair live quiz that shows the right answer only after each question closes.
 
-Before that I tried it on 34 small made-up quiz apps, written without sight of the detector. Each group was run once
+I also tried it on 50 small made-up quiz apps, written without sight of the detector. Each group was run once
 before looking at which ones leaked.
 
 | Group | Leaks caught | Safe quizzes wrongly accused |
 | --- | --- | --- |
 | First 14 apps | 4 of 8 | 0 of 6 |
 | Next 20 apps, after fixing what the first group showed | 6 of 10 | 0 of 10 (one came back as "could not check") |
+| Last 16 apps, many of them live quizzes, after the real apps | 4 of 8 | 0 of 8 |
 
-After more fixes it catches 16 of those 18, but it has now seen them, so that is not a fair score.
+So on quizzes it has never seen, expect it to find about half of the leaks (14 of 26), and rarely to accuse a safe one.
+After more fixes it catches 23 of those 26, but it has now seen them, so that is not a fair score.
 
-The quick look finds only 4 of those 18, as most of them hide the key under a plain name. At first it also accused 2 of
-the 16 safe ones, over a number that never changed; it no longer does. It accused none of 677 files of library code.
+The quick look finds only 6 of those 26, as most of them hide the key under a plain name. At first it also accused 3 of
+the 24 safe ones, over a number that never changed or the answer to the question before; it no longer does. It accused none of 677 files of library code.
 
 ## What it cannot do
 
 - It sees only what arrives before the first answer. A quiz that waits for an answer before it
   loads the next question is checked on the first.
 - A live quiz that shows its questions only on a shared screen cannot be checked from a player's phone.
+- A live quiz that sends the key to players who come back needs one `--reload` per question; a single one proves too little.
 - A leak that needs a second player, or an unusual order of steps, is missed.
 - A key hidden behind a homemade formula or an unusual hash is missed.
 - "No leak found" means it found none, not that there is none.
