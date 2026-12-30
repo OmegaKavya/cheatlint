@@ -1,0 +1,19 @@
+<!doctype html>
+<title>A quiz that keeps its answers</title>
+<button onclick="start()">Start quiz</button>
+<main></main>
+<script>
+  const questions = [
+    {"question": "What is 7 x 8?", "options": ["54", "56", "63", "64"]},
+    {"question": "Which planet is the largest?", "options": ["Mars", "Earth", "Jupiter", "Venus"]},
+    {"question": "What is the capital of Australia?", "options": ["Canberra", "Sydney", "Perth", "Melbourne"]},
+    {"question": "Which gas do plants take in?", "options": ["Oxygen", "Nitrogen", "Helium", "Carbon dioxide"]},
+    {"question": "How many sides does a hexagon have?", "options": ["Five", "Six", "Seven", "Eight"]},
+    {"question": "Which metal is liquid at room temperature?", "options": ["Mercury", "Iron", "Copper", "Zinc"]},
+    {"question": "What is the square root of 144?", "options": ["10", "11", "12", "14"]},
+    {"question": "Which is the longest river in India?", "options": ["Yamuna", "Godavari", "Krishna", "Ganga"]}
+  ];
+  function start() {
+    document.querySelector('main').innerHTML = questions.map((q) => `<h3>${q.question}</h3><p>${q.options.join('</p><p>')}</p>`).join('');
+  }
+</script>

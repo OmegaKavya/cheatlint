@@ -1,0 +1,42 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm test
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m http.server 8765 --bind 127.0.0.1 --directory examples &
+      - uses: ./
+        with:
+          quiz: http://127.0.0.1:8765/safe.html
+          answers: examples/answers.json
+          steps: click Start quiz
+      - id: leaky
+        continue-on-error: true
+        uses: ./
+        with:
+          quiz: http://127.0.0.1:8765/leaky.html
+          answers: examples/answers.json
+          steps: click Start quiz
+      - if: steps.leaky.outcome != 'failure'
+        run: exit 1

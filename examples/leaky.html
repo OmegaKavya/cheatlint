@@ -1,0 +1,19 @@
+<!doctype html>
+<title>A quiz that sends its answers</title>
+<button onclick="start()">Start quiz</button>
+<main></main>
+<script>
+  const questions = [
+    {"question": "What is 7 x 8?", "options": ["54", "56", "63", "64"], "answer": "56"},
+    {"question": "Which planet is the largest?", "options": ["Mars", "Earth", "Jupiter", "Venus"], "answer": "Jupiter"},
+    {"question": "What is the capital of Australia?", "options": ["Canberra", "Sydney", "Perth", "Melbourne"], "answer": "Canberra"},
+    {"question": "Which gas do plants take in?", "options": ["Oxygen", "Nitrogen", "Helium", "Carbon dioxide"], "answer": "Carbon dioxide"},
+    {"question": "How many sides does a hexagon have?", "options": ["Five", "Six", "Seven", "Eight"], "answer": "Six"},
+    {"question": "Which metal is liquid at room temperature?", "options": ["Mercury", "Iron", "Copper", "Zinc"], "answer": "Mercury"},
+    {"question": "What is the square root of 144?", "options": ["10", "11", "12", "14"], "answer": "12"},
+    {"question": "Which is the longest river in India?", "options": ["Yamuna", "Godavari", "Krishna", "Ganga"], "answer": "Ganga"}
+  ];
+  function start() {
+    document.querySelector('main').innerHTML = questions.map((q) => `<h3>${q.question}</h3><p>${q.options.join('</p><p>')}</p>`).join('');
+  }
+</script>

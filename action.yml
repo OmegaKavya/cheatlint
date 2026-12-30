@@ -1,0 +1,39 @@
+name: cheatlint
+description: Fails the build when your quiz sends the right answers to the browser before anyone has answered.
+author: Kavya Aggarwal
+branding:
+  icon: eye-off
+  color: purple
+inputs:
+  quiz:
+    description: The address of your running quiz, or a saved reply. One per line.
+    required: true
+  answers:
+    description: Path to the answers file, a JSON list of questions with their options and answers.
+    required: true
+  steps:
+    description: |
+      What to do before the questions appear, one per line and in order: "click Start quiz",
+      "type Your name=Sam", "reload" or "watch 60".
+  login:
+    description: Path to a Playwright storage state, for a quiz behind a sign-in.
+  browser:
+    description: chrome, msedge or chromium. GitHub's own runners have Chrome.
+    default: chrome
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        node -e 'if (parseInt(process.versions.node) < 20) { console.log(`::error::cheatlint needs Node 20 or later, and this job has ${process.version}`); process.exit(2); }'
+        cd "$GITHUB_ACTION_PATH"
+        # The job may be set up for a registry of its own, without access for this step.
+        npm ci --registry=https://registry.npmjs.org/ --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error
+    - shell: bash
+      env:
+        QUIZ: ${{ inputs.quiz }}
+        ANSWERS: ${{ inputs.answers }}
+        STEPS: ${{ inputs.steps }}
+        LOGIN: ${{ inputs.login }}
+        BROWSER: ${{ inputs.browser }}
+      run: node "$GITHUB_ACTION_PATH/action/run.js"
