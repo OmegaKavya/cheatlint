@@ -5,6 +5,7 @@ import { findWords, norm } from './text.js';
 const HEX = { 32: 'md5', 40: 'sha1', 64: 'sha256', 96: 'sha384', 128: 'sha512' };
 const BYTES = { 16: 'md5', 20: 'sha1', 32: 'sha256', 48: 'sha384', 64: 'sha512' };
 const GAPS = ['', ':', '|', '-', '_', '.'];
+const RARE = ['/', ' ', ',', ';', '#', '+', '=', '~', '@', '&', '*', '::', '--', '__', '||', '\n'];
 const MAX_ENCODED = 600;       // characters of a text that is decoded
 const FULL = 2;                // questions for which every recipe of a hash is tried
 
@@ -41,6 +42,16 @@ export function asHash(value) {
   return BYTES[bytes.length] && { kind: BYTES[bytes.length], hex: bytes.toString('hex') };
 }
 
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-/i;
+/** A hash that is the whole value, or stands in it after a prefix, as in sha256-... or v1:... */
+export function hashIn(value) {
+  const whole = asHash(value);
+  if (whole || typeof value !== 'string' || value.length > 200 || UUID.test(value)) return whole;
+  const parts = [value.match(/^[a-z]{1,8}\d{0,3}[-:_$]([\w+/=-]{20,})$/i)?.[1], ...value.split(/[^0-9a-z]+/i).filter((t) => /^[0-9a-f]{8,}$/i.test(t))];
+  const found = parts.map((t) => t && asHash(t)).filter(Boolean);
+  return new Set(found.map((h) => h.hex)).size === 1 ? found[0] : undefined;
+}
+
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const DECODERS = {
   base64: (s) => (s.length > 1 && BASE64.test(s) ? Buffer.from(s, 'base64').toString('utf8') : undefined),
@@ -53,7 +64,7 @@ const DECODERS = {
   'URL-encoded': (s) => {
     try { return s.includes('%') ? decodeURIComponent(s) : undefined; } catch { return undefined; }
   },
-  'character codes': (s) => (/^\d{2,5}([,\s]+\d{2,5})+$/.test(s) ? String.fromCodePoint(...s.split(/[,\s]+/).map(Number)) : undefined),
+  'character codes': (s) => (/^\d{2,5}([^\da-z]+\d{2,5})+$/i.test(s) ? String.fromCodePoint(...s.split(/[^\da-z]+/i).map(Number)) : undefined),
 };
 const readable = (s) => s !== undefined && s !== '' && !/[\u0000-\u001f\u007f-\u009f\ufffd]/.test(s);
 
@@ -76,7 +87,20 @@ export function decoded(text) {
   return out;
 }
 
-const LABEL = /^(?:(?:option|opt|choice|answer|ans|item|[a-z])[\s_-]*)?\(?([a-h]|\d{1,2})[).:]?$/;
+/** The numbers a value could stand for, by how they are read: bare, encoded, or after a word. */
+export function numbersIn(value) {
+  const whole = (t) => /^-?\d{1,6}$/.test(t);
+  if (typeof value === 'number') return [['', value]];
+  if (typeof value !== 'string' || value.length > 40) return [];
+  const text = value.trim();
+  if (whole(text)) return [['', Number(text)]];
+  const out = decoded(text).filter(([, t, exact]) => exact && whole(t)).map(([name, t]) => [` (${name})`, Number(t)]);
+  const after = text.match(/^[a-z][a-z\s_:#./=-]{0,11}(\d{1,4})$/i);
+  if (after) out.push([', after a word', Number(after[1])]);
+  return out;
+}
+
+const LABEL = /^(?:(?:option|opt|choice|answer|ans|item|[a-z])[\s_-]*|[a-z]{1,10}[\s_:#./=-]+)?\(?([a-h]|\d{1,2})[).:]?$/;
 const NAMES_ONE = /\b(?:answer|option|choice|correct|right)\b(?:\s+(?:answer|option|choice))?(?:\s+(?:is|was))?\s*[:=]?\s*(?:(?:option|choice|answer)\s+)?["'(]?([a-h]|\d{1,2})(?![\p{L}\p{N}'])/gu;
 
 /** The names an option goes by: its text, and what its other fields say of it alone. */
@@ -134,7 +158,7 @@ export function pointer(q, options, hashing) {
     const out = new Map();
     if (byText.has(text)) out.set('the right answer', byText.get(text));
     if (!q.options) return out;
-    const label = text.length < 14 && text.match(LABEL);
+    const label = text.length < 16 && text.match(LABEL);
     if (label) place(out, label[1]);
     if (/^\d{1,3}$/.test(text) && Number.isInteger(Math.log2(+text)) && +text < 2 ** items.length && items.length > 2) out.set('the bit of the right option', Math.log2(+text));
     if (pair) {
@@ -176,7 +200,7 @@ export function pointer(q, options, hashing) {
     const out = new Map([['', (kind, t) => digestOf(kind, t)]]);
     const both = [...salts.map((s, i) => [`s${i}`, s]), ...ids.map((s, i) => [`i${i}`, s])];
     for (const [at, s] of both) {
-      for (const gap of GAPS) {
+      for (const gap of [...GAPS, ...RARE]) {
         out.set(`${at}${gap}t`, (kind, t) => digestOf(kind, s + gap + t));
         out.set(`t${gap}${at}`, (kind, t) => digestOf(kind, t + gap + s));
       }
@@ -222,7 +246,7 @@ export function pointer(q, options, hashing) {
       const table = new Map();
       ready.forms.forEach(([, texts], f) => {
         if (ready.forms.slice(0, f).some(([, other]) => other.join('\u0000') === texts.join('\u0000'))) return;
-        for (const [mix, make] of ready.mixes) if (rare !== /^$|^t\W*[si][0-3]$|^[si][0-3]\W*t$/.test(mix)) texts.forEach((t, i) => { const h = make(kind, t); if (!table.has(h)) table.set(h, []); table.get(h).push([f, mix, i]); });
+        for (const [mix, make] of ready.mixes) if (rare !== /^$|^t[\W_]*[si][0-3]$|^[si][0-3][\W_]*t$/.test(mix)) texts.forEach((t, i) => { const h = make(kind, t); if (!table.has(h)) table.set(h, []); table.get(h).push([f, mix, i]); });
       });
       ready.tables.set(name, table);
       return table;
@@ -259,7 +283,7 @@ export function pointer(q, options, hashing) {
     const ways = simple(text);
     if (isCode(value) && byText.has(String.fromCodePoint(value))) ways.set('the right answer (character codes)', byText.get(String.fromCodePoint(value)));
     // Once a recipe fits a field, its small values are read as hashes too.
-    const hash = hashing && (asHash(value) ?? (/^-?\d+$/.test(value) && Object.keys(SMALL).some((k) => hashing.memo.has(`${where} ${k}`)) ? { kind: 'small', hex: String(Number(value) >>> 0) } : undefined));
+    const hash = hashing && (hashIn(value) ?? (/^-?\d+$/.test(value) && Object.keys(SMALL).some((k) => hashing.memo.has(`${where} ${k}`)) ? { kind: 'small', hex: String(Number(value) >>> 0) } : undefined));
     if (hash) for (const [way, i] of hashed(hash, where)) ways.set(way, i);
     if (typeof value !== 'string') return ways;
     const trimmed = value.trim();

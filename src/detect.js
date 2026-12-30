@@ -5,7 +5,7 @@
 // questions. So every field near a question is read as a pointer to one of its options, where it
 // can be, and one that picks the right option for question after question, more often than luck
 // allows, is reported.
-import { asHash, decoded, entries, isBranch, isIndex, isScalar, namesOf, pattern, pointer } from './pointer.js';
+import { asHash, decoded, entries, hashIn, isBranch, isIndex, isScalar, namesOf, numbersIn, pattern, pointer } from './pointer.js';
 import { findWords, norm } from './text.js';
 
 const LUCK = 0.01;             // chance of a false alarm accepted for one run
@@ -173,7 +173,7 @@ function split(value, sizes) {
   if (text.length < 3 || text.length > 5000) return [];
   const out = [];
   if (sizes.has(text.length) && /^[a-z0-9]+$/i.test(text)) out.push([...text]);
-  for (const gap of [/\s*[,;|\n]\s*/, /[\s,;|/]+/]) {
+  for (const gap of [/\s*[,;|\n]\s*/, /[\s,;|/]+/, /[^\p{L}\p{N}]+/u]) {
     const parts = text.split(gap).filter(Boolean);
     if (!sizes.has(parts.length)) continue;
     const numbered = parts.map((t) => t.match(/^(\d+)\s*[-:=.)]\s*(.+)$/) ?? t.match(/^(\d+)([a-z])$/i));
@@ -588,9 +588,11 @@ function examine(rows, extra, salts, tables, shared) {
         // A list of accepted answers ("noun", "a noun") agrees when each one names the answer.
         if (!q.options && ways.has('the right answer')) ways.set('text that names only the right answer', ways.get('the right answer'));
         values.set(p, values.has(p) ? new Map([...values.get(p)].filter(([w, at2]) => ways.get(w) === at2)) : ways);
-        if (typeof n.value === 'number' || (!list && /^-?\d{1,6}$/.test(n.value))) {
+        for (const [how, number] of list ? [] : numbersIn(n.value)) {
           const f = field(`${from}\u0001${p}`, () => ({ part, path: [...part.path, ...n.path] }));
-          (f.numbers ??= [])[i] = f.numbers[i] === undefined ? Number(n.value) : NaN;
+          const own = (f.numbers ??= new Map()).get(how) ?? [];
+          own[i] = own[i] === undefined ? number : NaN;
+          f.numbers.set(how, own);
         }
       }
       for (const [p, ways] of values) {
@@ -662,11 +664,13 @@ function examine(rows, extra, salts, tables, shared) {
   // Positions can be shifted by a fixed amount, such as 3 to 6 instead of 0 to 3.
   for (const f of fields.values()) {
     const seen = rows.map((_, i) => i).filter((i) => f.cells[i]);
-    if (!f.numbers || seen.length < 3 || seen.some((i) => !Number.isInteger(f.numbers[i]) || !rows[i].size)) continue;
-    const low = Math.max(...seen.map((i) => f.numbers[i] - rows[i].size + 1));
-    const high = Math.min(...seen.map((i) => f.numbers[i]));
-    for (let shift = low; shift <= high; shift++) {
-      if (shift !== 0 && shift !== 1) for (const i of seen) f.cells[i].set(`the position of the right option, plus ${shift}`, f.numbers[i] - shift);
+    for (const [how, numbers] of seen.length < 3 ? [] : f.numbers ?? []) {
+      if (seen.some((i) => !Number.isInteger(numbers[i]) || !rows[i].size)) continue;
+      const low = Math.max(...seen.map((i) => numbers[i] - rows[i].size + 1));
+      const high = Math.min(...seen.map((i) => numbers[i]));
+      for (let shift = low; shift <= high; shift++) {
+        if (how === ', after a word' || (shift !== 0 && shift !== 1)) for (const i of seen) f.cells[i].set(`the position of the right option, plus ${shift}${how}`, numbers[i] - shift);
+      }
     }
   }
   // What looks like a hash, differs for every question, and fits nothing tried.
@@ -823,7 +827,7 @@ export function detect(documents, answers) {
   // A list of answers with no questions beside it can still follow the order of the answers file.
   if (questions.length >= 2 && shown.size) groups.set('', new Map(questions.map((q) => [q, { q, record: { path: [], id: '', value: undefined } }])));
 
-  const hashed = docs.some((d) => d.scalars.some((n) => asHash(n.value)));
+  const hashed = docs.some((d) => d.scalars.some((n) => hashIn(n.value)));
   const salts = hashed ? findSalts(docs) : [];
   const best = new Map();
   const puzzles = new Map();

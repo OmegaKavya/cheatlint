@@ -62,6 +62,15 @@ export const WRITTEN = {
   'hex text': (q) => Buffer.from(q.answer).toString('hex'),
   'ROT13 text': (q) => rot13(q.answer),
   'URL-encoded text': (q) => encodeURIComponent(q.answer).replace(/^./, (c) => `%${c.charCodeAt(0).toString(16)}`),
+  'character codes joined with dots': (q) => [...q.answer].map((c) => c.charCodeAt(0)).join('.'),
+  'position plus a fixed number in base64': (q) => b64(q.right + 5),
+  'position after a word': (q) => `slot:${q.right}`,
+  'position plus a fixed number after a word': (q) => `tile_${q.right + 3}`,
+  'SHA-1 with a prefix': (q) => `W-${hash('sha1', q.answer)}`,
+  'SHA-256 in base64 with a prefix': (q) => `sha256-${hash('sha256', q.answer, 'base64')}`,
+  'CRC-32 with a prefix': (q) => `v-${crc32(q.answer).toString(16).padStart(8, '0')}`,
+  'FNV-1a with the question id and a slash': (q) => fnv(`${q.id}/${q.answer}`) >>> 0,
+  'MD5 with a salt and a space': (q) => hash('md5', `${q.answer} ${SALT}`),
   'character codes': (q) => [...q.answer].map((c) => c.charCodeAt(0)),
   'MD5 of the text': (q) => hash('md5', q.answer),
   'SHA-1 of the text': (q) => hash('sha1', q.answer),
@@ -82,7 +91,7 @@ export const WRITTEN = {
 };
 
 // What a typed answer, which has no options to point at, can be written as.
-export const TYPED = /^(text(?! and)|list with one text|sentence with the text|base64 (text|twice|backwards)|hex text|ROT13|URL|character|MD5|SHA-(1|256|512) (of the (text|small)|in base64|with (a salt|the question id)$)|FNV|CRC|hashCode|HMAC)/;
+export const TYPED = /^(text(?! and)|list with one text|sentence with the text|base64 (text|twice|backwards)|hex text|ROT13|URL|character|MD5|SHA-(1|256|512) (of the (text|small)|in base64|with a prefix|with (a salt|the question id)$)|FNV|CRC|hashCode|HMAC)/;
 
 const rule = (q) => `^\\s*(?:${q.answer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})\\s*$`;
 export const RULES = {
@@ -142,6 +151,8 @@ export const JOINED = {
   'one text in base64': (qs, key) => [top(qs.map(plain), { z: b64(qs.map(key).join('')) })],
   'one text in hex, backwards': (qs, key) => [top(qs.map(plain), { z: hex(qs.map(key).reverse().join('')) })],
   'one text with commas in base64': (qs, key) => [top(qs.map(plain)), { z: b64(qs.map(key).join(',')) }],
+  'one text with dashes': (qs, key) => [top(qs.map(plain), { z: qs.map(key).join('-') })],
+  'one text with dots, backwards': (qs, key) => [top(qs.map(plain), { z: qs.map(key).reverse().join('.') })],
   'one text with numbers': (qs, key) => [top(qs.map(plain), { z: qs.map((q, i) => `${i + 1}-${key(q)}`).join(' ') })],
 };
 
