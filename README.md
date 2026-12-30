@@ -13,11 +13,13 @@ catches this for a long time, but it always stayed on my list of things to build
 
 ## Try it
 
-You need Node 20 or later and Google Chrome. Install it once:
+cheatlint is a command you run in the terminal. You need Node 20 or later and Google Chrome. Install it once:
 
 ```
 npm install -g github:OmegaKavya/cheatlint
 ```
+
+Or run it without installing, with `npx github:OmegaKavya/cheatlint` in place of `cheatlint` below.
 
 Write down a few of your questions and their answers in `answers.json`:
 
@@ -46,7 +48,21 @@ LEAK: the right answers were sent before anything was submitted.
 
 Give it at least 10 questions if you can. With only a few, a match could be luck.
 
-It also works on live quizzes, saved API replies, and in your tests or GitHub Actions. See [more ways to use it](docs/usage.md).
+It also works on live quizzes, on saved API replies and inside your own tests. See [more ways to use it](docs/usage.md).
+
+## Check every change on GitHub
+
+Add this to a workflow after the step that starts your quiz. If a change ever leaks the answers, the build fails.
+
+```yaml
+- uses: OmegaKavya/cheatlint@v0.1.0
+  with:
+    quiz: http://localhost:3000/quiz
+    answers: answers.json
+    steps: click Start quiz
+```
+
+There is a [full workflow to copy](docs/usage.md#in-github-actions).
 
 ## Can you trust it?
 
