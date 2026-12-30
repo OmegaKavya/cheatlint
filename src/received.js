@@ -22,18 +22,25 @@ function readRecording(har) {
   const type = (e) => e.response?.content?.mimeType ?? '';
   const opened = entries.filter((e) => /html/.test(type(e))).map((e) => Date.parse(e.startedDateTime));
   const pushed = (time) => (time > 0 ? { live: true, time, acted: Math.max(-Infinity, ...opened.filter((t) => t <= time)) } : {});
-  // A page that asks for the same thing again and again follows a live quiz. Long numbers are times.
+  const bodyOf = ({ text = '', encoding } = {}) => (encoding === 'base64' ? Buffer.from(text, 'base64').toString('utf8') : text);
+  // A page that asks for the same thing again and gets something new follows a live quiz. Long numbers are times.
   const what = ({ method, url, postData }) => `${method} ${url} ${postData?.text ?? ''}`.replace(/\d{10,}/g, '#');
-  const asked = new Map();
-  for (const { request } of entries) asked.set(what(request), (asked.get(what(request)) ?? 0) + 1);
+  const replies = new Map();
+  for (const { request, response } of entries) replies.set(what(request), (replies.get(what(request)) ?? new Set()).add(response?.content?.text));
+  const known = new Set();
   const documents = entries.flatMap((entry) => {
     const { request, response = {}, _webSocketMessages: messages = [] } = entry;
     const { pathname, search } = new URL(request.url);
     const where = `${request.method} ${pathname}${search}`;
-    const { text, encoding, size = 0 } = response.content ?? {};
+    const { size = 0 } = response.content ?? {};
+    const text = bodyOf(response.content);
+    // The same reply once more counts from the first time it came.
+    const copy = `${what(request)}\n${text}`;
+    if (text && known.has(copy)) return [];
+    known.add(copy);
     const cookies = Object.fromEntries((response.cookies ?? []).map((c) => [c.name, c.value]));
     const at = Date.parse(entry.startedDateTime) + (entry.time > 0 ? entry.time : 0);
-    const when = asked.get(what(request)) > 1 && !/html/.test(type(entry)) ? pushed(at) : at > 0 ? { time: at } : {};
+    const when = replies.get(what(request)).size > 1 && !/html/.test(type(entry)) ? pushed(at) : at > 0 ? { time: at } : {};
     const headers = ownHeaders((response.headers ?? []).map((h) => [h.name, String(h.value)]));
     const out = headers ? [{ where: `${where}, headers`, value: expand(headers), ...when }] : [];
     if (/event-stream/.test(type(entry)) && text) {
@@ -43,8 +50,7 @@ function readRecording(har) {
     }
     else if (!text && size > 0 && !BINARY.test(type(entry))) skipped.push(`${where} (its content is not in the recording)`);
     else if (text && !BINARY.test(type(entry))) {
-      const body = encoding === 'base64' ? Buffer.from(text, 'base64').toString('utf8') : text;
-      out.push(...readReply(where, body, type(entry)).map((d) => ({ ...d, ...when })));
+      out.push(...readReply(where, text, type(entry)).map((d) => ({ ...d, ...when })));
     }
     if (Object.keys(cookies).length) out.push({ where: 'cookies', value: expand(cookies), ...when });
     out.push(...messages.filter((m) => m.type === 'receive').flatMap((m) => readReply(`WebSocket ${pathname}`, m.data, 'text').map((d) => ({ ...d, ...pushed(ms(m.time)) }))));

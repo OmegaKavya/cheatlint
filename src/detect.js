@@ -13,7 +13,7 @@ const CLOSED = 2500;           // milliseconds after which a live quiz may have 
 const NO_OPTIONS = 1 / 20;     // chance that an unrelated value equals a typed answer
 const KEY = /^(is)?(correct|right|answer|solution|solve|truth|valid|expected)|(correct|answers?|solutions?)$|^(key|ans|sol)$/;
 // Names that sound like a key and hold a count, a setting or what the player gave.
-const NOT_A_KEY = /answered|(^|_)(your|user|my|given|chosen|selected|max|min|maximum|minimum|num|number)_?(of_)?(correct_?|right_?|wrong_?)?answers?|answers?_?(count|time|limit|type|by|at|url|required|needed|allowed)$|count$|total|last|prev|bonus|streak|score|points|marks?$/;
+const NOT_A_KEY = /answered|(^|_)(your|user|my|given|chosen|selected|max|min|maximum|minimum|num|number)(_?|_([a-z]+_)*)answers?|answers?_?(count|time|limit|type|by|at|url|required|needed|allowed)$|count$|total|last|prev|bonus|streak|score|points|marks?$/;
 const WRONG = /incorrect|wrong/;
 
 const LOWEST = Symbol('lowest');
@@ -28,8 +28,9 @@ export const notKey = (name) => WRONG.test(snake(name)) || NOT_A_KEY.test(snake(
 /** Whether a field is named like an answer key. As a mark, "incorrect: no" is one as well. */
 function telling(path, mark) {
   const name = snake(String(path.filter((k) => k !== '*' && k !== '(text)' && !isIndex(k)).at(-1) ?? ''));
+  if (NOT_A_KEY.test(name)) return false;
   if (WRONG.test(name)) return /^(false|0|no|n)$/i.test(mark);
-  return !NOT_A_KEY.test(name) && name.split(/[^a-z]+/).some((w) => KEY.test(w));
+  return name.split(/[^a-z]+/).some((w) => KEY.test(w));
 }
 
 /** Findings too small to prove a leak that should not pass either: named like a key, and right for most of what was seen. */
@@ -762,7 +763,7 @@ function judge(rows, { fields, spots }) {
     if (same || !f.part.doc || hits / seen.length < 0.8) continue;
     const p = Math.max(luck(seen.map(chance), hits) * tries, f.part.odds ?? 0);
     const all = hits === seen.length;
-    const told = telling(f.path, f.flag && typeof way !== 'symbol' ? way : undefined);
+    const told = telling(f.path, f.flag && f.clear && typeof way !== 'symbol' ? way : undefined);
     const sure = f.flag ? f.clear : !/^(the (position|letter|bit)[^(]*|short for.*|.*but the right one)$/.test(way);
     let level;
     if (seen.length >= 2 && p < LUCK) level = 'leak';

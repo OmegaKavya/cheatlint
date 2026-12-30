@@ -91,15 +91,19 @@ test('names are told apart from those that only sound like a key', () => {
   const quiz = [{ question: 'Work out 6 times 6 please', answer: '36' }];
   const found = (name) => findLeaks({ q: quiz[0].question, [name]: 36 }, quiz).length;
   for (const name of ['answer', 'numericAnswer', 'enumAnswer', 'correctvalue', 'MCQAnswer']) assert.equal(found(name), 1, name);
-  for (const name of ['maxAnswers', 'numberOfAnswers', 'answersCount', 'userAnswer', 'brightness']) assert.equal(found(name), 0, name);
+  const mark = (value) => findLeaks({ ...SAFE[0], options: QUIZ[0].options.map((text, i) => ({ text, ...value(i === QUIZ[0].right) })) }, ANSWERS).length;
+  assert.deepEqual([mark((right) => ({ isIncorrect: !right })), mark((right) => ({ wrongCount: right ? 0 : 3 }))], [1, 0]);
+  for (const name of ['maxAnswers', 'minRequiredAnswers', 'numberOfAnswers', 'answersCount', 'userAnswer', 'brightness']) assert.equal(found(name), 0, name);
 });
 
 test('one address asked for different things is not a live quiz, and a stream is read in order', () => {
   const keys = QUIZ.map((q, i) => entry(`/key?q=${i}`, { v: q.right }, 5 + i / 10));
   assert.equal(detect(record([entry('/q', SAFE, 0), ...keys]).documents, ANSWERS).findings[0]?.level, 'leak');
+  const key = { k: QUIZ.map((q) => q.right) };
+  assert.equal(detect(record([entry('/q', SAFE, 0), entry('/key', key, 6), entry('/key', key, 60)]).documents, ANSWERS).findings[0]?.level, 'leak', 'fetched twice');
   const stream = (messages) => {
     const text = messages.map((m) => `data: ${JSON.stringify(m)}\n\n`).join('');
-    return detect(record([entry('/s', undefined, 0, { content: { mimeType: 'text/event-stream', text } })]).documents, ANSWERS).findings[0]?.level;
+    return detect(record([entry('/s', undefined, 0, { content: { mimeType: 'text/event-stream', encoding: 'base64', text: Buffer.from(text).toString('base64') } })]).documents, ANSWERS).findings[0]?.level;
   };
   assert.equal(stream(QUIZ.map((q, i) => ({ ...SAFE[i], correct: q.right }))), 'leak');
   assert.equal(stream(QUIZ.flatMap((q, i) => [SAFE[i], { ...SAFE[i], correct: q.right }])), 'later');
